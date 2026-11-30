@@ -574,6 +574,32 @@ result.
 Errors: `400 Answer at least one question before requesting feedback.`,
 `404 Interview session not found.`
 
+### Voice settings
+
+#### `GET /api/candidate/voice/config`
+
+The voice settings that the app must follow, read once when the interview screen opens
+(Phase 8). Needs sign-in. It holds no key, no limit number and nothing about the user, so
+every signed-in user gets the same answer; it uses no Redis and no Groq, so it works even when
+the voice allowance is used up.
+
+Response `200` (`VoiceConfigResponse`):
+
+| Field | Type | Notes |
+|---|---|---|
+| `enabled` | boolean | `false` when the server has `VOICE_ENABLED=false`: the app hides the voice controls, and typing still works |
+| `tts_provider` | `"browser"` or `"orpheus"` | Who reads the interviewer's questions: `browser` is the browser's own voice (the app does not call `…/speak`), `orpheus` is the clip from `…/speak`. An unknown `VOICE_TTS_PROVIDER` is reported as `browser` |
+| `max_recording_seconds` | integer | The longest recording `…/transcribe` accepts (`VOICE_MAX_RECORDING_SECONDS`, 120 by default). `0` means that speech to text is switched off, so the app should not offer the microphone |
+
+Errors: `401` without a valid token. Other methods answer `405`.
+
+Example (replace `$TOKEN`):
+
+```
+curl -s http://localhost:8000/api/candidate/voice/config -H "Authorization: Bearer $TOKEN"
+# {"enabled":true,"tts_provider":"browser","max_recording_seconds":120}
+```
+
 ---
 
 ## 7. Recruiter endpoints
@@ -753,6 +779,7 @@ See `docs/architecture/mcp.md` for the gateway design.
 | POST | `/api/candidate/interview/{session_id}/respond` | Logged in | [6](#6-candidate-endpoints) |
 | POST | `/api/candidate/interview/{session_id}/transcribe` | Logged in | [6](#6-candidate-endpoints) |
 | POST | `/api/candidate/interview/{session_id}/speak` | Logged in | [6](#6-candidate-endpoints) |
+| GET | `/api/candidate/voice/config` | Logged in | [6](#6-candidate-endpoints) |
 | GET | `/api/candidate/interview/{session_id}/feedback` | Logged in | [6](#6-candidate-endpoints) |
 | POST | `/api/recruiter/jd/upload` | `recruiter` | [7](#7-recruiter-endpoints) |
 | GET | `/api/recruiter/jds` | `recruiter` | [7](#7-recruiter-endpoints) |
@@ -764,7 +791,7 @@ See `docs/architecture/mcp.md` for the gateway design.
 | DELETE | `/api/admin/users/{user_id}` | `admin` (stub) | [8](#8-admin-endpoints-stubs) |
 | GET | `/api/health/mcp` | Public | [9](#9-health-endpoints) |
 
-Total: 29 endpoints (3 of them admin stubs).
+Total: 30 endpoints (3 of them admin stubs).
 
 ---
 
@@ -774,6 +801,7 @@ Newest first. Add one line per API change.
 
 | Date | Phase | Change |
 |---|---|---|
+| 2026-11-30 | 8 | Added `GET /api/candidate/voice/config` (whether voice is on, which voice reads questions, the longest recording; total now 30). Needs sign-in, holds nothing secret, uses no Redis or Groq. |
 | 2026-11-27 | 8 | Added `POST /api/candidate/interview/{session_id}/speak` (an interviewer question as a WAV file, Orpheus, cached; total now 29). Returns audio, not JSON; errors use the same `{code, message, retry_after?}` object. New 502 status; the browser may read `X-Voice-Cache` and `Retry-After`. |
 | 2026-11-27 | 8 | Added `POST /api/candidate/interview/{session_id}/transcribe` (voice answer to text; the index total is corrected to 28). Its errors use an object `detail` with a `code`. New 503 status and voice limits documented. |
 | 2026-11-09 | 6 | Added this reference. Documents all existing endpoints. |
