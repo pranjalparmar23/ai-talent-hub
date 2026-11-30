@@ -997,6 +997,30 @@ describe('createClipStore', () => {
     expect(store.bytes).toBe(0)
   })
 
+  it('forgets one clip on delete, and keeps the others', () => {
+    const store = createClipStore()
+    const b = clip(2)
+    store.set('a', clip(1))
+    store.set('b', b)
+
+    store.delete('a')
+
+    expect(store.get('a')).toBeUndefined()
+    expect(store.get('b')).toBe(b)
+    expect(store.size).toBe(1)
+    expect(store.bytes).toBe(2)
+  })
+
+  it('does nothing when it deletes a clip it does not have', () => {
+    const store = createClipStore()
+    store.set('a', clip(3))
+
+    store.delete('zzz')
+
+    expect(store.size).toBe(1)
+    expect(store.bytes).toBe(3)
+  })
+
   it('empties on clear', () => {
     const store = createClipStore()
     store.set('a', clip(1))

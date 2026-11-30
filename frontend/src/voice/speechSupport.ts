@@ -348,6 +348,8 @@ export interface ClipStore {
   get(key: string): Blob | undefined
   /** Keep a clip. The oldest ones go when there are too many or too many bytes. */
   set(key: string, clip: Blob): void
+  /** Forget one clip, e.g. one that could not be played. */
+  delete(key: string): void
   clear(): void
   readonly size: number
   readonly bytes: number
@@ -390,6 +392,9 @@ export function createClipStore(
         if (clips.size <= maxClips && bytes <= maxBytes) break
         drop(oldest)
       }
+    },
+    delete(key) {
+      drop(key)
     },
     clear() {
       clips.clear()
