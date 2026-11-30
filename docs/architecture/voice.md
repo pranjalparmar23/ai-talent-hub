@@ -1,6 +1,6 @@
 # Voice interview architecture
 
-**Status:** decided 2026-11-25 (Phase 8, Task 1), numbers measured the same day. Implementation follows in Tasks 2–17 (Tasks 2–6 are done).
+**Status:** decided 2026-11-25 (Phase 8, Task 1), numbers measured the same day. Implementation follows in Tasks 2–17 (Tasks 2–7 are done).
 **Owner:** Dev Lead. **Related:** Decision D6 (speech stack), risks R3, R4, R11.
 
 This page records how the interview gets a voice, why, and which numbers the choice rests on. Everything runs on the **Groq free tier**; no paid service is used.
@@ -370,6 +370,62 @@ rec.cancel()  // throws the recording away; nothing is delivered
 ['audio/webm;codecs=opus','audio/webm','audio/ogg;codecs=opus','audio/mp4'].map(t => [t, MediaRecorder.isTypeSupported(t)])
 ```
 
+## Reading questions aloud (Task 7)
+
+`frontend/src/voice/useSpeech.ts` reads one interviewer question aloud, and `frontend/src/voice/speechSupport.ts` holds the parts that need no speaker, so they can be tested without one. The hook only speaks: when to read, the on/off choice and the Replay button are Task 8. The backend got one small endpoint so that the app knows what the server is set to.
+
+**Voice settings endpoint.** `GET /api/candidate/voice/config` (sign-in needed, in `docs/api/api-reference.md`) returns `{enabled, tts_provider, max_recording_seconds}`: the same values as `VOICE_ENABLED`, `VOICE_TTS_PROVIDER` and `VOICE_MAX_RECORDING_SECONDS`. Before this the browser could not tell whether the server used Orpheus, since the setting lives only on the server. It holds no key, no limit number and nothing about the user, and it uses no Redis and no Groq, so it works even when the quota is used up or Redis is down. The screen asks once when it opens (Task 8) and passes `tts_provider` to the hook and `max_recording_seconds` to the recorder (this closes open item 13). **A `max_recording_seconds` of 0 means speech to text is switched off on the server**, so the screen must not show the microphone then.
+
+```ts
+const speech = useSpeech({ provider: config.tts_provider })   // 'browser' (default) or 'orpheus'
+speech.speak({
+  text: question.content,
+  key: `${sessionId}:${index}`,                               // names the clip in memory
+  fetchClip: (signal) => candidateAPI.speakQuestion(sessionId, index, signal).then((r) => r.data),
+})
+speech.stop()
+// speech.status: 'idle' | 'loading' | 'speaking'      speech.source: 'orpheus' | 'browser' | null
+// speech.fellBackFrom, speech.blocked, speech.error, speech.supported
+```
+
+**`speak()`** returns a promise that resolves when that speech ends for any reason (finished, stopped, replaced, blocked or failed) and never rejects. Hands-free mode (Task 9) can wait on it before it opens the microphone. The latest `speak()` wins: it stops what was being said and abandons a clip that was still being fetched, so two questions never play over each other. `stop()` and leaving the screen do the same.
+
+**What is read.** The same words as the server says, because the text rules are the same as `tts_service.clean_text` and `split_text`: links become "the link", markup and tags are removed, and underscores and square brackets become spaces. A test table made from the server's own Python output checks that the two stay equal. For the browser voice the text is cut into pieces of at most 160 characters (sentences kept together as far as the limit allows) and spoken one after the other. Chrome stops a long utterance after about 15 seconds (as far as we know; to be confirmed in Task 15), and about 15 characters are spoken a second, so a piece stays well under that. At most 1,500 characters are read; the question stays on the screen in full. A question with nothing to say (only symbols) is not read and costs no request.
+
+**Which browser voice.** The system's default voice if it is English (the person chose it). After that an `en-US` voice beats another English one, and a voice on the device beats a network voice (a network voice needs the internet and is the kind that Chrome cuts off). The macOS novelty voices (Zarvox, Bubbles and the like) are never picked. If no voice is English, the browser chooses for `en-US`. Chrome lists its voices late and tells the page with `voiceschanged`, so the hook asks for them when the screen opens, and a question that comes before they are ready waits for them (1.5 s at most, and only once).
+
+**The Orpheus clip.** Used only when `provider` is `orpheus` and the request has a `fetchClip`. The clip is a WAV `Blob` played through an `Audio` element from an object URL, which is always released (when the clip ends, fails, is stopped or replaced, and when the screen closes). `status` is `loading` until the sound starts. Anything that goes wrong with the clip falls back to the browser voice (decision 4) and `fellBackFrom` says why, until the next `speak()`:
+
+| `fellBackFrom` | Cause |
+|---|---|
+| The server's code (`user_daily`, `org_minute`, `rate_limited`, `cooldown`, `silent_audio`, `tts_off`, `unavailable`, `not_found`, ...) | `/speak` answered with an error |
+| `network`, `unknown` | No answer from the server, or an error that is not an HTTP error |
+| `timeout` | The clip did not arrive within 15 s (`clipWaitMs`). Orpheus can take two or three requests for one question. The request is aborted |
+| `playback` | An empty clip, an object URL that cannot be made, or a player that cannot play it |
+| `unsupported` | This browser cannot play a clip |
+
+If the browser voice fails too, `error` is `speech_failed` (or `unsupported` when this browser cannot speak at all). The question is still on the screen.
+
+**Autoplay.** Browsers refuse sound that does not follow a click. Safari and Chrome can refuse a clip whose `play()` comes after a network wait, and refuse speech on a page that has not been clicked. The hook then sets `blocked` and does **not** fall back, because the browser voice would be refused too. The screen shows a Play button, and calling `speak()` again from its click works: a clip that was already fetched is played from memory, with no new request. `blocked` is cleared by the next `speak()` and by `stop()`.
+
+**Clips in memory.** The last 8 clips (at most 8 MiB together), under the `key` of the request, so replaying a question costs no request. The key must tell interviews apart (the session id and the message position). A clip that fails to play is dropped. A clip whose request was abandoned (replaced or stopped) is not kept; the server's own cache makes the next request cheap. Everything is dropped when the screen closes. Nothing is written to `localStorage`, `sessionStorage` or IndexedDB.
+
+**Watching the browser voice.** Some browsers drop an utterance without any event, which would leave the screen on `speaking` for ever. A piece that does not start within 8 s, or that runs past 0.4 s per character plus 5 s once started, is given up on: the speech is cancelled and `error` is `speech_failed`. The hook keeps a reference to the utterance that is being spoken, because Chrome can drop one that nothing refers to and never report its end. The "canceled" and "interrupted" errors that the browser reports when the app itself stops the speech are not failures.
+
+**Client calls.** `candidateAPI.getVoiceConfig()` and `candidateAPI.speakQuestion(sessionId, messageIndex?, signal?)` in `frontend/src/services/api.ts`. `speakQuestion` asks for a `Blob` and sends only `{message_index}` (or no body for the latest question), never text. Because the response type is a Blob, an error body arrives as a Blob too, so `voiceError(err)` in `frontend/src/shared/errors.ts` reads it and returns `{code, message, status?, retryAfter?}` (the server's code, or `network`, `timeout`, `aborted`, `http_<status>`, `unknown`). It reads `retry_after` from the body, else from the `Retry-After` header, never shows the raw text of a body it could not read, and never throws.
+
+**Privacy.** The question is not secret from the candidate, but nothing is logged or stored: clips are in memory only, and the hook writes nothing to the console or to storage (tests check both).
+
+**Not in this task.** The "Read questions aloud" switch, the Replay button, reading each new question automatically and remembering the choice (Task 8), consent (Task 12), speed and voice choice (not planned).
+
+**Tests.** `speechSupport.test.ts` (165 tests, plain Node), `useSpeech.test.tsx` (128 tests, jsdom with a fake `speechSynthesis`, a fake `Audio` and object URLs, and fake timers), `errors.test.ts` (62) and `api.voice.test.ts` (16), and on the backend `tests/unit/api/test_voice_config_routes.py` (40). None uses a real voice, the network or a key.
+
+**Manual check** (after Task 8 adds the controls). In the browser console, `speechSynthesis.getVoices().map(v => [v.name, v.lang, v.default, v.localService])` shows which voices a browser has. With `VOICE_TTS_PROVIDER=orpheus` and one real run of `/speak` done, a question should play from the clip, and reading it again should make no request (look at the Network tab). Switch the backend off (stop it) and confirm that the browser voice reads the question and the screen can say why. To see the settings the server gives:
+
+```
+curl -s http://localhost:8000/api/candidate/voice/config -H "Authorization: Bearer $TOKEN"
+```
+
 ## Privacy
 
 - Consent is asked before the first recording (Task 12). Without it the microphone button does not appear.
@@ -389,7 +445,7 @@ rec.cancel()  // throws the recording away; nothing is delivered
 | 4 | `POST /api/candidate/interview/{id}/transcribe` — **done** | Flow above, audio never stored |
 | 5 | `POST …/speak` with cache — **done** | Orpheus limits, 200-character chunks, WAV only |
 | 6 | `useVoiceRecorder` hook — **done** | Click to start/stop, timer, maximum length |
-| 7 | `useSpeech` hook | Browser-first speaking; calls `/speak` only when the server uses Orpheus, and falls back to the browser voice on any error |
+| 7 | `useSpeech` hook and `GET …/voice/config` — **done** | Browser-first speaking; calls `/speak` only when the server uses Orpheus, and falls back to the browser voice on any error |
 | 8 | Voice controls in `InterviewChat` | Editable transcript before sending |
 | 9 | Hands-free / voice activity detection | After the basic flow works |
 | 10–11 | Delivery metrics and feedback card | Transcript only; audio is not kept |
@@ -450,9 +506,14 @@ Each full run spends about 550 of the 3,600 daily Orpheus tokens, so do not run 
 10. **Redis memory for cached clips.** A clip is about 470 KB as base64, so a day of Orpheus (about 25 questions) is roughly 12 MB, and 3 days of expiry keeps up to about 35 MB. Check the Redis `maxmemory` and eviction policy of the real deployment; the cache fails open, but the interview history in Redis must not be evicted for it.
 11. **Header exposure.** `X-Voice-Cache` and `Retry-After` are exposed through CORS for the app on :5173. If the frontend is later served through a proxy on the same origin this is harmless, and if a proxy strips unknown headers check it.
 12. **Real microphones.** The hook is tested with fakes only. Check it with a real microphone as soon as Task 8 adds the button, then in Chrome, Firefox, Safari and Edge in Task 15: the format that each browser really records, the size of a 120 s recording (expected to be well under the 10 MiB limit, not measured), that the recording light goes off, and what each browser does when the microphone is blocked.
-13. **Maximum length on the client.** `useVoiceRecorder` uses 120 s unless told otherwise, the server's default, but the server's `VOICE_MAX_RECORDING_SECONDS` is not sent to the client. If it is changed, the client must be told (a small settings endpoint, Task 8 or 12), or the server answers `too_long`.
+13. **Maximum length on the client.** `useVoiceRecorder` uses 120 s unless told otherwise. `GET …/voice/config` (Task 7) now gives the server's `VOICE_MAX_RECORDING_SECONDS`; **Task 8 must pass it to `useVoiceRecorder`** (and hide the microphone when it is 0), or the server answers `too_long` after a change.
 14. **Secure context.** The microphone works only on https or localhost. Opening the dev server by its network address (for example from a phone on the same Wi-Fi) shows `unsupported`. Use localhost, or serve https.
-15. **Frontend tests in CI.** The frontend job runs `tsc --noEmit` and ESLint but not `npm test`. Add it once the voice hooks have more tests.
+15. **Frontend tests in CI.** The frontend job runs `tsc --noEmit` and ESLint but not `npm test`. Add it once the voice hooks have more tests (the voice code now has about 550 frontend tests).
+16. **Real browser voices.** `useSpeech` is tested with fakes only. Check in Chrome, Firefox, Safari and Edge (Task 8 for a first look, Task 15 for all): which voice `pickVoice` chooses on each system (macOS, Windows, Android, iOS), whether Chrome really stops a long utterance after about 15 s (the 160-character pieces are meant to keep clear of it), whether the 8 s start and the 0.4 s per character watch times are right for slow network voices, and what a browser does when two pages speak at once.
+17. **Autoplay.** Which browsers refuse the browser voice, or a clip whose `play()` comes after the network wait, before any click. The hook only reports `blocked`; whether the Play button appears at the right moment is checked in Task 8.
+18. **Orpheus in the app.** The Orpheus path of `useSpeech` needs one real `/speak` run (open item 1, with `VOICE_TTS_PROVIDER=orpheus`). Check that a clip plays, that a second reading makes no request, and how often the 15 s wait is hit: a question of three chunks may take about 4 s, but the real latency under load is not measured.
+19. **A busy server keeps being asked.** After a 429 the hook falls back, but the next question asks the server again, and gets 429 again (cheap: no Groq call and no quota). If this shows up in practice, the hook could skip Orpheus until `retry_after` has passed.
+20. **A max recording length of 0.** `VOICE_MAX_RECORDING_SECONDS=0` switches speech to text off. The settings endpoint reports it as it is (0), and the screen in Task 8 must read that as "no microphone".
 
 ## Sources (read 2026-11-25)
 
@@ -467,6 +528,7 @@ Each full run spends about 550 of the 3,600 daily Orpheus tokens, so do not run 
 - 2026-11-25: Measured numbers added. Orpheus costs one token per character, and half its clips were nearly silent; the Orpheus terms must be accepted in the Groq console before first use (done for this organisation).
 - 2026-11-26: Task 2 added the quota and cost guard (`voice_quota_service.py`) and the `VOICE_*` quota settings.
 - 2026-11-26: Task 3 added the speech-to-text client (`speech_service.py`) with the silence and filler filter. Checked against real Groq output for the four saved clips: audio length is the longer of the last segment's end and the declared length; a refused recording carries its length so quota is adjusted, not released.
+- 2026-11-30: Task 7 added `useSpeech` and `speechSupport` in `frontend/src/voice/`, the voice calls of the API client (`getVoiceConfig`, `speakQuestion`), `voiceError` in `shared/errors.ts`, and `GET /api/candidate/voice/config` on the backend (`{enabled, tts_provider, max_recording_seconds}`), so the app can tell whether the server uses Orpheus and how long a recording may be. The browser voice is the default, in pieces of at most 160 characters; the Orpheus clip falls back to the browser voice on any error or after 15 s; a browser that wants a click first sets `blocked` instead of falling back; clips are kept in memory (8 at most) and released when the screen closes. The browser and Orpheus voices clean and split text by the same rules as the server.
 - 2026-11-28: Task 6 added the voice recorder: `useVoiceRecorder` and `recorderSupport` in `frontend/src/voice/`. Click to start and stop, a timer, an automatic stop at the maximum (120 s, stopping 0.5 s early), recordings under 0.5 s dropped, the length measured at the click for `X-Audio-Duration`, the microphone always released, and error codes for the screen to turn into messages. Added `jsdom` as a frontend dev dependency for hook tests.
 - 2026-11-27: Task 5 added `POST /api/candidate/interview/{id}/speak` (Orpheus text to speech): `wav_audio.py` (Groq's placeholder WAV length, sound check, joining), `tts_service.py` (clean, split at 200 characters, one request per chunk, no retries), `voice_cache.py` (Redis, fail-open), `VoiceService.speak`, the route, the `VOICE_TTS_*` settings, quota reservations of several requests, and `close_tts_client()` on shutdown. The question text comes from the caller's own interview, never from the request. `X-Voice-Cache` and `Retry-After` are exposed through CORS.
 - 2026-11-27: Task 4 added `POST /api/candidate/interview/{id}/transcribe` (`voice_service.py`, the route, the `VOICE_MAX_RECORDING_SECONDS` setting and the voice response schemas). The audio is the raw request body, not a multipart upload, so nothing is spooled to disk; every error of the endpoint has one `{code, message, retry_after?}` body; the shared speech client is closed on shutdown.

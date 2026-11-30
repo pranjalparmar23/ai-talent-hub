@@ -178,6 +178,18 @@ export interface InterviewFeedback {
   parse_error: boolean;
 }
 
+// ── Voice (Phase 8) ─────────────────────────────────────────
+
+/** GET /candidate/voice/config: what the server lets the app do with voice. */
+export interface VoiceConfig {
+  /** False when the server switched voice off: hide the voice controls. */
+  enabled: boolean;
+  /** Which voice reads the questions: the browser's own, or a clip from the server. */
+  tts_provider: "browser" | "orpheus";
+  /** The longest recording the server accepts, in seconds. */
+  max_recording_seconds: number;
+}
+
 // ── Recruiter (Phase 5) ─────────────────────────────────────
 
 export interface RankCandidatesRequest {
@@ -319,6 +331,22 @@ export const candidateAPI = {
 
   getInterviewFeedback: (sessionId: string) =>
     api.get<InterviewFeedback>(`/candidate/interview/${sessionId}/feedback`),
+
+  // Voice (Phase 8)
+  getVoiceConfig: () => api.get<VoiceConfig>("/candidate/voice/config"),
+
+  /**
+   * One interviewer question as a WAV clip (only when the server uses Orpheus).
+   * `messageIndex` is the question's place in the session's messages; leave it out
+   * for the latest question. The text is never sent: the server reads it from the
+   * caller's own interview. `signal` lets the caller give up on a slow clip.
+   */
+  speakQuestion: (sessionId: string, messageIndex?: number, signal?: AbortSignal) =>
+    api.post<Blob>(
+      `/candidate/interview/${sessionId}/speak`,
+      messageIndex === undefined ? undefined : { message_index: messageIndex },
+      { responseType: "blob", signal }
+    ),
 };
 
 // ═════════════════════════════════════════════════════════════

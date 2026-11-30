@@ -35,6 +35,7 @@ from app.database.schemas import (
     SkillGapResponse,
     SpeakRequest,
     TranscribeResponse,
+    VoiceConfigResponse,
     VoiceErrorResponse,
 )
 from app.graphs.candidate_graph import CandidateGraph
@@ -476,4 +477,19 @@ async def speak_interview_question(
             # The audio is a private question; the app keeps its own copy in memory.
             "Cache-Control": "private, no-store",
         },
+    )
+
+
+@router.get("/voice/config", response_model=VoiceConfigResponse)
+async def get_voice_config(
+    current_user: dict = Depends(get_current_user),
+    voice_service: VoiceService = Depends(VoiceService),
+):
+    """The voice settings the app must follow: whether voice is on, which voice reads
+    the questions, and the longest recording. Needs sign-in; holds nothing secret."""
+    limits = voice_service.quota.limits
+    return VoiceConfigResponse(
+        enabled=limits.enabled,
+        tts_provider=voice_service.tts_provider,
+        max_recording_seconds=limits.max_recording_seconds,
     )

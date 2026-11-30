@@ -358,6 +358,23 @@ class VoiceErrorResponse(BaseModel):
     detail: VoiceErrorDetail
 
 
+class VoiceConfigResponse(BaseModel):
+    """GET /voice/config: what the app needs to know before it uses voice.
+
+    Only settings that the browser must follow. Nothing here is secret, and nothing
+    depends on the user: no keys, no quota numbers, no counters.
+    """
+
+    # False when the server switched voice off (VOICE_ENABLED): the app hides the
+    # voice controls. Answers can still be typed.
+    enabled: bool
+    # Which voice reads the interviewer's questions: "browser" is the browser's own
+    # voice (no server call); "orpheus" is the clip from POST /interview/{id}/speak.
+    tts_provider: Literal["browser", "orpheus"]
+    # The longest recording /transcribe accepts, so the recorder stops in time.
+    max_recording_seconds: int
+
+
 # ═════════════════════════════════════════════════════════════════════════════
 # RECRUITER
 # ═════════════════════════════════════════════════════════════════════════════
