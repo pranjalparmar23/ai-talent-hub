@@ -190,6 +190,29 @@ export interface VoiceConfig {
   max_recording_seconds: number;
 }
 
+/** What a spoken answer is sent as. `VoiceRecording` from useVoiceRecorder fits it. */
+export interface TranscribeUpload {
+  /** The audio exactly as the browser recorded it. */
+  blob: Blob;
+  /** The recording's own type, e.g. "audio/webm;codecs=opus". */
+  contentType: string;
+  /** Seconds between start and stop. Lets the server reserve the right amount of quota. */
+  durationSeconds: number;
+}
+
+/** POST /candidate/interview/{id}/transcribe: the words that were said. Nothing is saved. */
+export interface TranscribeResponse {
+  /** What was said. Never empty. The candidate edits it before sending it as an answer. */
+  text: string;
+  /** Length of the recording as the speech service measured it. */
+  audio_seconds: number | null;
+  /** What this user can still use now; null when the server could not read its counters. */
+  remaining: { requests: number; seconds: number } | null;
+}
+
+/** How long to wait for a transcript. A 120 s recording is a few MB, then Whisper is fast. */
+export const TRANSCRIBE_TIMEOUT_MS = 60_000;
+
 // ── Recruiter (Phase 5) ─────────────────────────────────────
 
 export interface RankCandidatesRequest {
@@ -334,6 +357,27 @@ export const candidateAPI = {
 
   // Voice (Phase 8)
   getVoiceConfig: () => api.get<VoiceConfig>("/candidate/voice/config"),
+
+  /**
+   * Turns one spoken answer into text. The recording is the raw request body (not
+   * multipart): its own type is the Content-Type and its length goes in X-Audio-Duration.
+   * The text is only returned: the candidate edits it and sends it through
+   * respondToInterview. Nothing is saved, and the audio is not stored by the server.
+   * Errors are read with voiceError. `signal` lets the caller give up on a slow call.
+   */
+  transcribeAnswer: (sessionId: string, upload: TranscribeUpload, signal?: AbortSignal) => {
+    const headers: Record<string, string> = {
+      "Content-Type": upload.contentType || upload.blob.type,
+    };
+    if (Number.isFinite(upload.durationSeconds) && upload.durationSeconds > 0) {
+      headers["X-Audio-Duration"] = String(upload.durationSeconds);
+    }
+    return api.post<TranscribeResponse>(
+      `/candidate/interview/${sessionId}/transcribe`,
+      upload.blob,
+      { headers, signal, timeout: TRANSCRIBE_TIMEOUT_MS }
+    );
+  },
 
   /**
    * One interviewer question as a WAV clip (only when the server uses Orpheus).
