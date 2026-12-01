@@ -7,7 +7,14 @@ import {
 } from 'axios'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { voiceError } from '../shared/errors'
-import { api, candidateAPI, type VoiceConfig } from './api'
+import {
+  TRANSCRIBE_TIMEOUT_MS,
+  api,
+  candidateAPI,
+  type TranscribeResponse,
+  type TranscribeUpload,
+  type VoiceConfig,
+} from './api'
 
 // The real axios instance, with only the network replaced: what the browser would
 // send is captured and a canned answer is returned.
@@ -192,5 +199,222 @@ describe('a failed speakQuestion, read with voiceError', () => {
     const error = await candidateAPI.speakQuestion(SESSION, 2).catch(voiceError)
 
     expect(error).toMatchObject({ code: 'network' })
+  })
+})
+
+// ── transcribeAnswer ──────────────────────────────────────────────────────────
+
+describe('transcribeAnswer', () => {
+  const upload = (extra: Partial<TranscribeUpload> = {}): TranscribeUpload => ({
+    blob: new Blob([new Uint8Array([26, 69, 223, 163])], { type: 'audio/webm' }),
+    contentType: 'audio/webm;codecs=opus',
+    durationSeconds: 8.25,
+    ...extra,
+  })
+
+  const transcript: TranscribeResponse = {
+    text: 'I would start by checking the logs.',
+    audio_seconds: 8.08,
+    remaining: { requests: 9, seconds: 890 },
+  }
+
+  it('posts to the interview transcribe route', async () => {
+    await candidateAPI.transcribeAnswer(SESSION, upload())
+
+    expect(sent).toHaveLength(1)
+    expect(sent[0].method).toBe('post')
+    expect(sent[0].url).toBe(`/candidate/interview/${SESSION}/transcribe`)
+  })
+
+  it('sends the recording itself as the body, not JSON and not a form', async () => {
+    const recording = upload()
+
+    await candidateAPI.transcribeAnswer(SESSION, recording)
+
+    expect(sent[0].data).toBe(recording.blob)
+    expect(sent[0].data).not.toBeInstanceOf(FormData)
+  })
+
+  it('uses the type the browser recorded as Content-Type', async () => {
+    await candidateAPI.transcribeAnswer(SESSION, upload())
+
+    expect(sent[0].headers['Content-Type']).toBe('audio/webm;codecs=opus')
+  })
+
+  it.each(['audio/ogg;codecs=opus', 'audio/mp4', 'audio/wav'])(
+    'passes %s through unchanged',
+    async (contentType) => {
+      await candidateAPI.transcribeAnswer(SESSION, upload({ contentType }))
+
+      expect(sent[0].headers['Content-Type']).toBe(contentType)
+    },
+  )
+
+  it('falls back to the type of the Blob when the recorder gave none', async () => {
+    await candidateAPI.transcribeAnswer(SESSION, upload({ contentType: '' }))
+
+    expect(sent[0].headers['Content-Type']).toBe('audio/webm')
+  })
+
+  it('sends the length in seconds in X-Audio-Duration', async () => {
+    await candidateAPI.transcribeAnswer(SESSION, upload({ durationSeconds: 8.25 }))
+
+    expect(sent[0].headers['X-Audio-Duration']).toBe('8.25')
+  })
+
+  it('sends a whole number of seconds without a fraction', async () => {
+    await candidateAPI.transcribeAnswer(SESSION, upload({ durationSeconds: 120 }))
+
+    expect(sent[0].headers['X-Audio-Duration']).toBe('120')
+  })
+
+  it.each([0, -3, NaN, Infinity, -Infinity])(
+    'leaves X-Audio-Duration out for %p',
+    async (durationSeconds) => {
+      await candidateAPI.transcribeAnswer(SESSION, upload({ durationSeconds }))
+
+      expect(sent[0].headers.has('X-Audio-Duration')).toBe(false)
+    },
+  )
+
+  it('sends the signed-in user token', async () => {
+    localStorage.setItem('access_token', 'tok-123')
+
+    await candidateAPI.transcribeAnswer(SESSION, upload())
+
+    expect(sent[0].headers.Authorization).toBe('Bearer tok-123')
+  })
+
+  it('gives up after a minute', async () => {
+    await candidateAPI.transcribeAnswer(SESSION, upload())
+
+    expect(TRANSCRIBE_TIMEOUT_MS).toBe(60_000)
+    expect(sent[0].timeout).toBe(TRANSCRIBE_TIMEOUT_MS)
+  })
+
+  it('gives the caller’s abort signal to the request', async () => {
+    const controller = new AbortController()
+
+    await candidateAPI.transcribeAnswer(SESSION, upload(), controller.signal)
+
+    expect(sent[0].signal).toBe(controller.signal)
+  })
+
+  it('works without a signal', async () => {
+    await candidateAPI.transcribeAnswer(SESSION, upload())
+
+    expect(sent[0].signal).toBeUndefined()
+  })
+
+  it('sends nothing in the address but the interview id', async () => {
+    await candidateAPI.transcribeAnswer(SESSION, upload())
+
+    expect(sent[0].params).toBeUndefined()
+    expect(String(sent[0].url)).not.toContain('?')
+  })
+
+  it('returns what the server said', async () => {
+    reply = async (c) => answer(c, transcript)
+
+    const response = await candidateAPI.transcribeAnswer(SESSION, upload())
+
+    expect(response.data).toEqual(transcript)
+  })
+
+  it('does not keep or touch the recording after the call', async () => {
+    const recording = upload()
+    const size = recording.blob.size
+
+    await candidateAPI.transcribeAnswer(SESSION, recording)
+
+    expect(recording.blob.size).toBe(size)
+    expect(localStorage.length).toBe(0)
+  })
+})
+
+describe('a failed transcribeAnswer, read with voiceError', () => {
+  const recording: TranscribeUpload = {
+    blob: new Blob(['x'], { type: 'audio/webm' }),
+    contentType: 'audio/webm',
+    durationSeconds: 3,
+  }
+
+  function fails(status: number, detail: object, headers = {}) {
+    reply = async (config) => {
+      throw new AxiosError('Request failed', 'ERR_BAD_REQUEST', config, null, {
+        status,
+        statusText: '',
+        data: { detail },
+        headers,
+        config,
+      })
+    }
+  }
+
+  it('gives no_speech, with the sentence to show', async () => {
+    fails(422, { code: 'no_speech', message: 'We could not hear anything.' })
+
+    const error = await candidateAPI.transcribeAnswer(SESSION, recording).catch(voiceError)
+
+    expect(error).toStrictEqual({
+      code: 'no_speech',
+      message: 'We could not hear anything.',
+      status: 422,
+    })
+  })
+
+  it('gives the wait of a busy speech service', async () => {
+    fails(429, { code: 'rate_limited', message: 'Busy.', retry_after: 20 }, { 'retry-after': '20' })
+
+    const error = await candidateAPI.transcribeAnswer(SESSION, recording).catch(voiceError)
+
+    expect(error).toStrictEqual({
+      code: 'rate_limited',
+      message: 'Busy.',
+      status: 429,
+      retryAfter: 20,
+    })
+  })
+
+  it('gives interview_complete for a finished interview', async () => {
+    fails(409, { code: 'interview_complete', message: 'Already finished.' })
+
+    const error = await candidateAPI.transcribeAnswer(SESSION, recording).catch(voiceError)
+
+    expect(error).toMatchObject({ code: 'interview_complete', status: 409 })
+  })
+
+  it('gives network when the server does not answer', async () => {
+    reply = async () => {
+      throw new AxiosError('Network Error', 'ERR_NETWORK')
+    }
+
+    const error = await candidateAPI.transcribeAnswer(SESSION, recording).catch(voiceError)
+
+    expect(error).toMatchObject({ code: 'network' })
+  })
+
+  it('gives timeout when the minute is up', async () => {
+    reply = async () => {
+      throw new AxiosError('timeout of 60000ms exceeded', 'ECONNABORTED')
+    }
+
+    const error = await candidateAPI.transcribeAnswer(SESSION, recording).catch(voiceError)
+
+    expect(error).toMatchObject({ code: 'timeout' })
+  })
+
+  it('gives aborted when the caller cancelled', async () => {
+    const controller = new AbortController()
+    reply = async () => {
+      controller.abort()
+      throw new AxiosError('canceled', 'ERR_CANCELED')
+    }
+
+    const error = await candidateAPI
+      .transcribeAnswer(SESSION, recording, controller.signal)
+      .catch(voiceError)
+
+    expect(error).toMatchObject({ code: 'aborted' })
   })
 })

@@ -1,6 +1,6 @@
 # Voice interview architecture
 
-**Status:** decided 2026-11-25 (Phase 8, Task 1), numbers measured the same day. Implementation follows in Tasks 2–17 (Tasks 2–7 are done).
+**Status:** decided 2026-11-25 (Phase 8, Task 1), numbers measured the same day. Implementation follows in Tasks 2–17 (Tasks 2–8 are done).
 **Owner:** Dev Lead. **Related:** Decision D6 (speech stack), risks R3, R4, R11.
 
 This page records how the interview gets a voice, why, and which numbers the choice rests on. Everything runs on the **Groq free tier**; no paid service is used.
@@ -426,12 +426,67 @@ If the browser voice fails too, `error` is `speech_failed` (or `unsupported` whe
 curl -s http://localhost:8000/api/candidate/voice/config -H "Authorization: Bearer $TOKEN"
 ```
 
+## Voice controls (Task 8)
+
+`InterviewChat.tsx` now uses everything built in Tasks 6 and 7. A candidate can speak an answer, see the words in the answer box, edit them and send them as any typed answer, and can have the questions read aloud. Typing works exactly as before, with or without voice.
+
+| File (`frontend/src/…`) | Job |
+|---|---|
+| `voice/useVoiceSettings.ts` | Asks `GET /candidate/voice/config` once when the screen opens; keeps the "read questions aloud" choice |
+| `voice/voiceMessages.ts` | The sentences: `recorderMessage`, `transcribeMessage`, `speechNotice` (pure, so each one is tested) |
+| `voice/useVoiceAnswer.ts` | `useVoiceRecorder` joined to `POST …/transcribe`: click, speak, click, words |
+| `voice/VoiceControls.tsx` | `AnswerVoice` (microphone), `ReadAloudSwitch`, `ListenButton`, `SpeechNotice`: they show state and report clicks |
+| `candidate/InterviewChat.tsx` | Puts them together |
+| `services/api.ts` | `candidateAPI.transcribeAnswer(sessionId, {blob, contentType, durationSeconds}, signal?)` |
+
+**When the controls appear.** Nothing voice-related is shown until the settings have arrived:
+
+| Situation | Microphone | Switch and Listen buttons |
+|---|---|---|
+| The settings call fails, or its answer has the wrong shape | hidden | hidden |
+| `enabled` is false (`VOICE_ENABLED=false`) | hidden | hidden |
+| `max_recording_seconds` is 0 (speech to text off) | hidden | shown |
+| This browser cannot speak (`useSpeech.supported` is false) | shown | hidden |
+| The interview is complete | hidden | hidden |
+
+The settings are asked once per screen and not retried: after a failure voice stays hidden until the page is reloaded (open item 22).
+
+**Speaking an answer.** The microphone sits under the answer box. Click it and the interviewer is stopped first, so the microphone does not hear it. It then asks for the microphone (the first time the browser asks the candidate), shows a red stop button with the time (`0:07 / 2:00`), and stops by itself at the longest answer. After stop it shows "Turning your answer into text…", and the words are **added to the answer box** after anything already typed, with the cursor in the box. Nothing is sent to the interviewer until the candidate presses Send, so the words can be edited. A recording can be cancelled while it is recorded or while its text is awaited. If the answer is sent while a recording or a transcript is still under way, that voice work is cancelled first (so its words cannot land in the next answer). If the words do not fit the 4,000 characters of the box, the end is cut and a short message says so. When the server says that three recordings or fewer are left (`remaining`), a line says so.
+
+**Reading questions aloud.** The switch "Read questions aloud" is **off until the candidate turns it on**. The choice is remembered in this browser (`localStorage`, key `voice.readAloud`, "1" or "0"). When it is on:
+
+- switching it on reads the waiting question at once (that click is also what lets the browser play sound);
+- each new question is read when it arrives, and the voice is stopped when an answer is sent;
+- when a screen opens with a question waiting (a reload, for instance), that question is read once; an interview that is already complete is not read.
+
+Every question from the interviewer also has a **Listen** button, so any question can be read again with the switch off. Clicking it while that question is loading or being read stops it. Which voice speaks comes from the server (`tts_provider`): with `orpheus` the screen asks `/speak` for the clip by the question's position in the interview and keeps it in memory for next time; any problem with it falls back to the browser voice (Task 7). A line under the answer box says when something happened that the candidate should know: the browser needs a click (with a **Play** button), the browser voice was used instead of the server's, this browser cannot read aloud, or the voice failed. The question is always on the screen as text.
+
+**Messages.** `transcribeMessage` shows the server's own sentence for the server's own codes (they are short, safe and point to typing), adds the wait ("Try again in 20 seconds.") when the server named one, and uses its own sentence for network, timeout and anything the server did not shape (a raw page from a proxy is never shown). A call cancelled by the screen shows nothing. `recorderMessage` has one sentence for each microphone problem (`permission_denied`, `no_microphone`, `mic_in_use`, `recorder_failed`, `too_short`, `unsupported`).
+
+**Accessibility, as far as this task goes.** The stop button, the microphone, Listen and Cancel have names; the switch is a real switch (`role="switch"`, `aria-checked`); a polite live region says "Recording started." and "Turning your answer into text." once each; errors are alerts; the pulse of the recording button stops for people who ask for less motion. Focus order, keyboard use, screen-reader testing and language are Task 13.
+
+**Privacy.** The audio exists only for the one upload. The transcript goes only into the answer box, nothing is logged, and the only thing stored in the browser is the yes/no of the switch. The microphone is released when the recording ends, is cancelled, fails or the screen is left (Task 6).
+
+**Not in this task.** Hands-free mode and voice-activity detection (Task 9), delivery metrics (Tasks 10–11), the consent step before the first recording (Task 12; the microphone appears without it for now), accessibility and language checks (Task 13), the cross-browser check (Task 15).
+
+**Tests.** `useVoiceSettings.test.tsx` (46), `voiceMessages.test.ts` (78), `useVoiceAnswer.test.tsx` (59, with a stand-in recorder) and `useVoiceAnswer.recorder.test.tsx` (10, with the real recorder and a fake microphone and server), `VoiceControls.test.tsx` (54), `candidate/InterviewChat.test.tsx` (58: the typed flow as before, what is hidden when, reading, the microphone), `api.voice.test.ts` (43), and on the backend the four `TestCors` tests in `test_transcribe_routes.py` (the browser's preflight for a recording). The screen tests replace `useSpeech` and `useVoiceAnswer` with stand-ins, because those need a real voice and microphone; the real wiring is covered by the manual check below.
+
+**Manual check** (the first run with a real microphone and a real voice; backend and `npm run dev` running, an interview started, and the app opened on `http://localhost:5173`):
+
+1. With `VOICE_ENABLED` true, the microphone, the switch and a Listen button appear. With `VOICE_ENABLED=false` (restart the backend) and a reload, none do.
+2. Click the microphone, allow it, speak for about 5 s, click stop. The words appear in the answer box. Edit and send.
+3. Block the microphone in the browser's site settings and click again: the "microphone is blocked" message appears and typing still works.
+4. Switch "Read questions aloud" on: the question is spoken. Send an answer: the next question is spoken. Switch off: it stops.
+5. Click Listen on the first question while a later one is the waiting one.
+6. In Chrome, the device toolbar (phone sizes) shows the layout, and still uses the computer's microphone and voice. A phone opened on the computer's network address shows no recording (the page is not https, open item 14).
+
 ## Privacy
 
 - Consent is asked before the first recording (Task 12). Without it the microphone button does not appear.
 - Audio leaves the candidate's browser for our backend, and from there for Groq. Both steps are named in the consent text.
 - A spoken question made with Orpheus is the interviewer's question, not the candidate's voice. The question text is sent to Groq; the clip is cached in Redis for 3 days with no user id in the key (see the Speak endpoint section).
 - The recorder keeps the audio only in memory until it is handed to the upload, and releases the microphone when the recording ends, is cancelled or the screen is left (see the Voice recorder section).
+- The only thing the interview screen stores in the browser is the yes/no of "Read questions aloud" (`localStorage`, key `voice.readAloud`). Transcripts and audio are never stored there.
 - Browser speech synthesis runs on the device. Browser speech **recognition** is not used by default: support is uneven and some browsers send audio to the vendor's servers. Treat that as unverified until checked (open items).
 - The measurement script uses synthetic sentences only, saves no audio, and never writes the API key.
 - Monitoring (risk R11) must not log transcripts or audio; only sizes, durations, status codes and latency.
@@ -446,7 +501,7 @@ curl -s http://localhost:8000/api/candidate/voice/config -H "Authorization: Bear
 | 5 | `POST …/speak` with cache — **done** | Orpheus limits, 200-character chunks, WAV only |
 | 6 | `useVoiceRecorder` hook — **done** | Click to start/stop, timer, maximum length |
 | 7 | `useSpeech` hook and `GET …/voice/config` — **done** | Browser-first speaking; calls `/speak` only when the server uses Orpheus, and falls back to the browser voice on any error |
-| 8 | Voice controls in `InterviewChat` | Editable transcript before sending |
+| 8 | Voice controls in `InterviewChat` — **done** | Microphone, editable transcript before sending, "Read questions aloud", Listen and Play buttons |
 | 9 | Hands-free / voice activity detection | After the basic flow works |
 | 10–11 | Delivery metrics and feedback card | Transcript only; audio is not kept |
 | 12 | Privacy and consent | Privacy section above |
@@ -506,14 +561,20 @@ Each full run spends about 550 of the 3,600 daily Orpheus tokens, so do not run 
 10. **Redis memory for cached clips.** A clip is about 470 KB as base64, so a day of Orpheus (about 25 questions) is roughly 12 MB, and 3 days of expiry keeps up to about 35 MB. Check the Redis `maxmemory` and eviction policy of the real deployment; the cache fails open, but the interview history in Redis must not be evicted for it.
 11. **Header exposure.** `X-Voice-Cache` and `Retry-After` are exposed through CORS for the app on :5173. If the frontend is later served through a proxy on the same origin this is harmless, and if a proxy strips unknown headers check it.
 12. **Real microphones.** The hook is tested with fakes only. Check it with a real microphone as soon as Task 8 adds the button, then in Chrome, Firefox, Safari and Edge in Task 15: the format that each browser really records, the size of a 120 s recording (expected to be well under the 10 MiB limit, not measured), that the recording light goes off, and what each browser does when the microphone is blocked.
-13. **Maximum length on the client.** `useVoiceRecorder` uses 120 s unless told otherwise. `GET …/voice/config` (Task 7) now gives the server's `VOICE_MAX_RECORDING_SECONDS`; **Task 8 must pass it to `useVoiceRecorder`** (and hide the microphone when it is 0), or the server answers `too_long` after a change.
+13. **Maximum length on the client — done in Task 8.** `useVoiceRecorder` uses 120 s unless told otherwise. `GET …/voice/config` (Task 7) now gives the server's `VOICE_MAX_RECORDING_SECONDS`; **Task 8 must pass it to `useVoiceRecorder`** (and hide the microphone when it is 0), or the server answers `too_long` after a change. *Resolved:* the screen passes `max_recording_seconds` to the recorder and hides the microphone when it is 0 or voice is off.
 14. **Secure context.** The microphone works only on https or localhost. Opening the dev server by its network address (for example from a phone on the same Wi-Fi) shows `unsupported`. Use localhost, or serve https.
 15. **Frontend tests in CI.** The frontend job runs `tsc --noEmit` and ESLint but not `npm test`. Add it once the voice hooks have more tests (the voice code now has about 550 frontend tests).
 16. **Real browser voices.** `useSpeech` is tested with fakes only. Check in Chrome, Firefox, Safari and Edge (Task 8 for a first look, Task 15 for all): which voice `pickVoice` chooses on each system (macOS, Windows, Android, iOS), whether Chrome really stops a long utterance after about 15 s (the 160-character pieces are meant to keep clear of it), whether the 8 s start and the 0.4 s per character watch times are right for slow network voices, and what a browser does when two pages speak at once.
-17. **Autoplay.** Which browsers refuse the browser voice, or a clip whose `play()` comes after the network wait, before any click. The hook only reports `blocked`; whether the Play button appears at the right moment is checked in Task 8.
+17. **Autoplay.** Which browsers refuse the browser voice, or a clip whose `play()` comes after the network wait, before any click. The hook only reports `blocked`; whether the Play button appears at the right moment is checked in Task 8. *Task 8:* the screen shows the notice with a Play button when `blocked` is set, and reads a waiting question once on opening; check in each browser (Task 15) that the Play button appears when the browser refuses.
 18. **Orpheus in the app.** The Orpheus path of `useSpeech` needs one real `/speak` run (open item 1, with `VOICE_TTS_PROVIDER=orpheus`). Check that a clip plays, that a second reading makes no request, and how often the 15 s wait is hit: a question of three chunks may take about 4 s, but the real latency under load is not measured.
 19. **A busy server keeps being asked.** After a 429 the hook falls back, but the next question asks the server again, and gets 429 again (cheap: no Groq call and no quota). If this shows up in practice, the hook could skip Orpheus until `retry_after` has passed.
-20. **A max recording length of 0.** `VOICE_MAX_RECORDING_SECONDS=0` switches speech to text off. The settings endpoint reports it as it is (0), and the screen in Task 8 must read that as "no microphone".
+20. **A max recording length of 0.** `VOICE_MAX_RECORDING_SECONDS=0` switches speech to text off. The settings endpoint reports it as it is (0), and the screen in Task 8 must read that as "no microphone". *Resolved in Task 8:* the microphone is hidden, reading aloud stays.
+21. **Phones and emulators.** Chrome's device toolbar only changes the size; it still uses the computer's microphone and voices. Real phones (iOS Safari, Android Chrome) have their own rules for the microphone, for sound without a click and for `speechSynthesis`, and a page opened by network address is not a secure context (open item 14). Check in Task 15 on real devices, or over https.
+22. **Settings asked once.** `useVoiceSettings` asks the server once per screen and does not retry. If that call fails (a restart of the backend, a slow network) voice stays hidden until the page is reloaded. A retry on window focus would be a small change if this shows up.
+23. **Sending cancels voice work.** An answer sent while a recording or a transcript is under way discards it. This is deliberate (its words would otherwise land in the next answer), but a candidate who presses Enter by habit while speaking loses the recording. Watch for it in use.
+24. **A waiting question is read after every reload.** With "Read questions aloud" on, opening or reloading a screen reads the question that is waiting. A browser that refuses sound without a click shows the Play button instead.
+25. **The choice is per browser.** The switch is remembered in `localStorage`, not per user, so two people who share a browser share it.
+26. **The screen is tested with stand-ins.** `InterviewChat.test.tsx` replaces `useSpeech` and `useVoiceAnswer`; each has its own tests, and `useVoiceAnswer.recorder.test.tsx` joins the recorder to it. The full screen with a real microphone and voice is only covered by the manual check.
 
 ## Sources (read 2026-11-25)
 
@@ -528,6 +589,7 @@ Each full run spends about 550 of the 3,600 daily Orpheus tokens, so do not run 
 - 2026-11-25: Measured numbers added. Orpheus costs one token per character, and half its clips were nearly silent; the Orpheus terms must be accepted in the Groq console before first use (done for this organisation).
 - 2026-11-26: Task 2 added the quota and cost guard (`voice_quota_service.py`) and the `VOICE_*` quota settings.
 - 2026-11-26: Task 3 added the speech-to-text client (`speech_service.py`) with the silence and filler filter. Checked against real Groq output for the four saved clips: audio length is the longer of the last segment's end and the declared length; a refused recording carries its length so quota is adjusted, not released.
+- 2026-12-01: Task 8 put voice on the interview screen: `useVoiceSettings`, `voiceMessages`, `useVoiceAnswer` and `VoiceControls` in `frontend/src/voice/`, `candidateAPI.transcribeAnswer`, and the changes to `InterviewChat.tsx`. A microphone under the answer box records, sends the recording to `/transcribe` and adds the words to the answer box to be edited and sent as usual; "Read questions aloud" (off by default, remembered in the browser) reads each new question, a Listen button reads any question again, and a line says when the browser needs a click (with a Play button) or the browser voice was used instead. The microphone is hidden when the server has voice off or speech to text off (`max_recording_seconds` 0), and every voice control is hidden when the settings cannot be loaded. Sending an answer cancels a recording or transcript still under way. The backend got four CORS tests for the browser's preflight of a recording.
 - 2026-11-30: Task 7 added `useSpeech` and `speechSupport` in `frontend/src/voice/`, the voice calls of the API client (`getVoiceConfig`, `speakQuestion`), `voiceError` in `shared/errors.ts`, and `GET /api/candidate/voice/config` on the backend (`{enabled, tts_provider, max_recording_seconds}`), so the app can tell whether the server uses Orpheus and how long a recording may be. The browser voice is the default, in pieces of at most 160 characters; the Orpheus clip falls back to the browser voice on any error or after 15 s; a browser that wants a click first sets `blocked` instead of falling back; clips are kept in memory (8 at most) and released when the screen closes. The browser and Orpheus voices clean and split text by the same rules as the server.
 - 2026-11-28: Task 6 added the voice recorder: `useVoiceRecorder` and `recorderSupport` in `frontend/src/voice/`. Click to start and stop, a timer, an automatic stop at the maximum (120 s, stopping 0.5 s early), recordings under 0.5 s dropped, the length measured at the click for `X-Audio-Duration`, the microphone always released, and error codes for the screen to turn into messages. Added `jsdom` as a frontend dev dependency for hook tests.
 - 2026-11-27: Task 5 added `POST /api/candidate/interview/{id}/speak` (Orpheus text to speech): `wav_audio.py` (Groq's placeholder WAV length, sound check, joining), `tts_service.py` (clean, split at 200 characters, one request per chunk, no retries), `voice_cache.py` (Redis, fail-open), `VoiceService.speak`, the route, the `VOICE_TTS_*` settings, quota reservations of several requests, and `close_tts_client()` on shutdown. The question text comes from the caller's own interview, never from the request. `X-Voice-Cache` and `Retry-After` are exposed through CORS.

@@ -49,6 +49,8 @@ AUDIO = b"fake audio bytes" * 10  # 160 bytes
 TYPE = "audio/webm;codecs=opus"
 CAP = 1000  # the biggest body these tests accept (VOICE_MAX_AUDIO_BYTES in real life)
 DAY = "20261126"  # the fake clock's day
+# The app in the browser (Vite), calling the API on :8000.
+ORIGIN = "http://localhost:5173"
 
 
 def url(session_id: str) -> str:
@@ -614,6 +616,60 @@ class TestErrors:
         assert body["message"][0].isupper()
         assert "gsk_" not in body["message"]
         assert "Traceback" not in body["message"]
+
+
+# ── The browser, calling from another origin ──────────────────────────────────
+
+
+class TestCors:
+    """The app on :5173 sends a recording to the API on :8000, so the browser asks first.
+
+    A recording is sent with a Content-Type that is not a "simple" one and with
+    Authorization and X-Audio-Duration, so every call is preceded by a preflight.
+    If the preflight were refused, no spoken answer could ever be sent.
+    """
+
+    async def test_the_preflight_for_a_recording_is_allowed(self, client, session_id):
+        response = await client.options(
+            url(session_id),
+            headers={
+                "Origin": ORIGIN,
+                "Access-Control-Request-Method": "POST",
+                "Access-Control-Request-Headers": (
+                    "authorization,content-type,x-audio-duration"
+                ),
+            },
+        )
+
+        assert response.status_code == 200
+        assert response.headers["access-control-allow-origin"] == ORIGIN
+        assert "POST" in response.headers["access-control-allow-methods"]
+        allowed = response.headers["access-control-allow-headers"].lower()
+        for name in ("authorization", "content-type", "x-audio-duration"):
+            assert name in allowed
+
+    async def test_the_answer_can_be_read_by_the_app(self, client, session_id):
+        response = await send(client, session_id, Origin=ORIGIN)
+
+        assert response.status_code == 200
+        assert response.headers["access-control-allow-origin"] == ORIGIN
+
+    async def test_a_refusal_can_be_read_by_the_app_too(
+        self, client, session_id, voice
+    ):
+        voice.speech.error = SpeechRateLimited("Voice is busy.", retry_after=20)
+
+        response = await send(client, session_id, Origin=ORIGIN)
+
+        assert response.status_code == 429
+        assert response.headers["access-control-allow-origin"] == ORIGIN
+        exposed = response.headers["access-control-expose-headers"].lower()
+        assert "retry-after" in exposed
+
+    async def test_another_site_is_not_allowed(self, client, session_id):
+        response = await send(client, session_id, Origin="https://evil.example")
+
+        assert "access-control-allow-origin" not in response.headers
 
 
 # ── The API page ──────────────────────────────────────────────────────────────
