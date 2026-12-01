@@ -6,6 +6,13 @@ import { candidateAPI, type InterviewMessage } from '../services/api'
 import { errorMessage, errorStatus } from '../shared/errors'
 import { Notice, SourceList } from '../shared/Sources'
 import { readOpening, type OpeningMaterial } from '../shared/sourceHelpers'
+import { useSpeech } from '../voice/useSpeech'
+import { useVoiceAnswer, type VoiceAnswer } from '../voice/useVoiceAnswer'
+import { useVoiceSettings } from '../voice/useVoiceSettings'
+import { AnswerVoice, ListenButton, ReadAloudSwitch, SpeechNotice } from '../voice/VoiceControls'
+
+/** The most the answer box takes (its maxLength). */
+const DRAFT_LIMIT = 4000
 
 const SERIF = { fontFamily: '"Instrument Serif", "Iowan Old Style", Georgia, serif' }
 
@@ -30,6 +37,22 @@ export default function InterviewChat() {
   const [loading, setLoading] = useState(true)
   const [sending, setSending] = useState(false)
   const bottomRef = useRef<HTMLDivElement>(null)
+  const textareaRef = useRef<HTMLTextAreaElement>(null)
+
+  // Voice (Phase 8, task 8). Typing works the same with or without it: every control
+  // below is hidden until the server says voice is on.
+  const voice = useVoiceSettings()
+  const speech = useSpeech({ provider: voice.ttsProvider })
+  const { speak, stop: stopSpeaking } = speech
+  // Which question the voice is on, so only its button shows "stop".
+  const [spokenIndex, setSpokenIndex] = useState<number | null>(null)
+  // A new question has arrived and may be read aloud once the settings are known.
+  const readNext = useRef(false)
+  const draftRef = useRef(draft)
+  useEffect(() => {
+    draftRef.current = draft
+  })
+  const canListen = voice.enabled && speech.supported
 
   // Restore the conversation (also makes a page refresh safe).
   const load = useCallback(async () => {
@@ -37,6 +60,7 @@ export default function InterviewChat() {
     try {
       const { data } = await candidateAPI.getInterviewSession(sessionId)
       setMessages(data.messages)
+      readNext.current = !data.session_complete
       setOpening(readOpening({ sources: data.sources, notice: data.notice }))
       setMeta({
         company: data.company,
@@ -61,9 +85,85 @@ export default function InterviewChat() {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })
   }, [messages.length, sending])
 
+  /** Read one interviewer message aloud. Call it from a click, or the browser may refuse. */
+  const read = useCallback(
+    (index: number, text: string) => {
+      if (!sessionId) return
+      setSpokenIndex(index)
+      void speak({
+        text,
+        key: `${sessionId}:${index}`,
+        // Only when the server makes the voice: the question is read from the interview
+        // there, so no text is sent.
+        fetchClip:
+          voice.ttsProvider === 'orpheus'
+            ? async (signal) => (await candidateAPI.speakQuestion(sessionId, index, signal)).data
+            : undefined,
+      })
+    },
+    [sessionId, speak, voice.ttsProvider],
+  )
+
+  // Read the question that has just arrived (or the one waiting after a reload), if the
+  // candidate has switched reading aloud on. It waits for the settings; a browser that
+  // refuses sound without a click shows a Play button instead (SpeechNotice).
+  useEffect(() => {
+    if (!readNext.current || voice.status === 'loading') return
+    const index = messages.length - 1
+    const last = messages[index]
+    if (last?.role !== 'interviewer') return
+    readNext.current = false
+    if (voice.readAloud && speech.supported) read(index, last.content)
+  }, [messages, voice.status, voice.readAloud, speech.supported, read])
+
+  /** The question that is waiting for an answer, if the last message is one. */
+  function readLatest() {
+    const index = messages.length - 1
+    const last = messages[index]
+    if (last?.role === 'interviewer') read(index, last.content)
+  }
+
+  function changeReadAloud(on: boolean) {
+    voice.setReadAloud(on)
+    if (on) readLatest()
+    else stopSpeaking()
+  }
+
+  /** The words from a recording join what is already in the answer box, to be edited. */
+  const addSpokenText = useCallback((text: string) => {
+    const current = draftRef.current
+    const joined = current.trim() === '' ? text : `${current.trimEnd()} ${text}`
+    if (joined.length > DRAFT_LIMIT) {
+      toast('The answer box is full, so the end of the spoken words was left out.')
+    }
+    setDraft(joined.slice(0, DRAFT_LIMIT))
+    textareaRef.current?.focus()
+  }, [])
+
+  const answerVoice = useVoiceAnswer({
+    sessionId,
+    maxSeconds: voice.maxRecordingSeconds,
+    enabled: voice.micAvailable,
+    onText: addSpokenText,
+  })
+  const { cancel: cancelAnswerVoice, status: answerVoiceStatus } = answerVoice
+  // The interviewer must not be talking while the microphone is open.
+  const microphone: VoiceAnswer = {
+    ...answerVoice,
+    start: async () => {
+      stopSpeaking()
+      await answerVoice.start()
+    },
+  }
+
   async function handleSend() {
     const text = draft.trim()
     if (!text || sending || !sessionId || !meta || meta.complete) return
+
+    // Sending ends what voice was doing: a recording or a transcript still on its way
+    // would otherwise land in the next answer.
+    stopSpeaking()
+    if (answerVoiceStatus !== 'idle') cancelAnswerVoice()
 
     setSending(true)
     setDraft('')
@@ -71,6 +171,7 @@ export default function InterviewChat() {
 
     try {
       const { data } = await candidateAPI.respondToInterview(sessionId, text)
+      readNext.current = true
       setMessages((m) => [...m, { role: 'interviewer', content: data.question }])
       setMeta((prev) =>
         prev
@@ -164,7 +265,18 @@ export default function InterviewChat() {
         <div className="max-w-2xl mx-auto space-y-8">
           {messages.map((m, i) => (
             <div key={i}>
-              <Bubble message={m} />
+              <Bubble
+                message={m}
+                listen={
+                  canListen && m.role === 'interviewer' ? (
+                    <ListenButton
+                      status={spokenIndex === i ? speech.status : 'idle'}
+                      onPlay={() => read(i, m.content)}
+                      onStop={stopSpeaking}
+                    />
+                  ) : null
+                }
+              />
               {i === 0 && m.role === 'interviewer' && opening && (
                 <div className="mt-4 max-w-[85%] space-y-3">
                   <Notice text={opening.notice} />
@@ -200,25 +312,41 @@ export default function InterviewChat() {
               </button>
             </div>
           ) : (
-            <div className="flex items-end gap-3">
-              <textarea
-                value={draft}
-                onChange={(e) => setDraft(e.target.value)}
-                onKeyDown={handleKeyDown}
-                disabled={sending}
-                rows={3}
-                maxLength={4000}
-                placeholder="Type your answer…  (Enter to send, Shift+Enter for a new line)"
-                className="flex-1 resize-none bg-[#0B1220] border border-white/[0.08] focus:border-[#7CFFC4] outline-none rounded p-3 text-sm placeholder:text-[#8996AD]/60 transition-colors disabled:opacity-50"
-              />
-              <button
-                onClick={() => void handleSend()}
-                disabled={!draft.trim() || sending}
-                aria-label="Send answer"
-                className="bg-[#7CFFC4] text-[#0B1220] h-10 w-10 rounded flex items-center justify-center hover:bg-[#5DE9A8] transition-colors disabled:opacity-40 disabled:cursor-not-allowed shrink-0"
-              >
-                <Send size={16} />
-              </button>
+            <div>
+              {canListen && (
+                <div className="flex items-center gap-4 mb-3">
+                  <SpeechNotice speech={speech} onPlay={readLatest} />
+                  <div className="ml-auto">
+                    <ReadAloudSwitch on={voice.readAloud} onChange={changeReadAloud} />
+                  </div>
+                </div>
+              )}
+              <div className="flex items-end gap-3">
+                <textarea
+                  ref={textareaRef}
+                  value={draft}
+                  onChange={(e) => setDraft(e.target.value)}
+                  onKeyDown={handleKeyDown}
+                  disabled={sending}
+                  rows={3}
+                  maxLength={DRAFT_LIMIT}
+                  placeholder="Type your answer…  (Enter to send, Shift+Enter for a new line)"
+                  className="flex-1 resize-none bg-[#0B1220] border border-white/[0.08] focus:border-[#7CFFC4] outline-none rounded p-3 text-sm placeholder:text-[#8996AD]/60 transition-colors disabled:opacity-50"
+                />
+                <button
+                  onClick={() => void handleSend()}
+                  disabled={!draft.trim() || sending}
+                  aria-label="Send answer"
+                  className="bg-[#7CFFC4] text-[#0B1220] h-10 w-10 rounded flex items-center justify-center hover:bg-[#5DE9A8] transition-colors disabled:opacity-40 disabled:cursor-not-allowed shrink-0"
+                >
+                  <Send size={16} />
+                </button>
+              </div>
+              {voice.micAvailable && (
+                <div className="mt-3">
+                  <AnswerVoice voice={microphone} disabled={sending} />
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -227,13 +355,25 @@ export default function InterviewChat() {
   )
 }
 
-function Bubble({ message }: { message: InterviewMessage }) {
+function Bubble({
+  message,
+  listen = null,
+}: {
+  message: InterviewMessage
+  /** The button that reads this question aloud, when voice is on. */
+  listen?: React.ReactNode
+}) {
   const isInterviewer = message.role === 'interviewer'
   return (
     <div className={isInterviewer ? '' : 'flex justify-end'}>
       <div className={isInterviewer ? 'max-w-[85%]' : 'max-w-[85%] text-right'}>
-        <div className="text-[10px] tracking-[0.2em] uppercase text-[#8996AD] mb-2">
+        <div
+          className={`flex items-center gap-2 mb-2 text-[10px] tracking-[0.2em] uppercase text-[#8996AD] ${
+            isInterviewer ? '' : 'justify-end'
+          }`}
+        >
           {isInterviewer ? 'Interviewer' : 'You'}
+          {listen}
         </div>
         <p
           className={

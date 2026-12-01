@@ -1,0 +1,786 @@
+// @vitest-environment jsdom
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import type { AxiosResponse } from 'axios'
+import toast from 'react-hot-toast'
+import { MemoryRouter, Route, Routes } from 'react-router-dom'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import {
+  candidateAPI,
+  type InterviewMessage,
+  type InterviewRespondResponse,
+  type InterviewSession,
+  type VoiceConfig,
+} from '../services/api'
+import type { UseSpeechOptions } from '../voice/useSpeech'
+import type { UseVoiceAnswerOptions } from '../voice/useVoiceAnswer'
+import { READ_ALOUD_KEY } from '../voice/useVoiceSettings'
+import InterviewChat from './InterviewChat'
+
+// ── Stand-ins for the two voice hooks that need a browser's voice and microphone ──
+// (each hook has its own tests; here only the screen's use of them is tried. The
+// settings hook, the controls and the screen are real.)
+
+const sp = vi.hoisted(() => ({
+  options: undefined as UseSpeechOptions | undefined,
+  supported: true,
+  status: 'idle' as 'idle' | 'loading' | 'speaking',
+  fellBackFrom: null as string | null,
+  blocked: false,
+  error: null as 'unsupported' | 'speech_failed' | null,
+  speak: vi.fn<(request: unknown) => Promise<void>>(async () => {}),
+  stop: vi.fn(),
+}))
+
+const av = vi.hoisted(() => ({
+  options: undefined as UseVoiceAnswerOptions | undefined,
+  status: 'idle' as 'idle' | 'requesting' | 'recording' | 'transcribing',
+  error: null as string | null,
+  start: vi.fn(async () => {}),
+  stop: vi.fn(),
+  cancel: vi.fn(),
+  clearError: vi.fn(),
+}))
+
+vi.mock('../voice/useSpeech', () => ({
+  useSpeech: (options: UseSpeechOptions) => {
+    sp.options = options
+    return {
+      supported: sp.supported,
+      status: sp.status,
+      source: null,
+      fellBackFrom: sp.fellBackFrom,
+      blocked: sp.blocked,
+      error: sp.error,
+      speak: sp.speak,
+      stop: sp.stop,
+    }
+  },
+}))
+
+vi.mock('../voice/useVoiceAnswer', () => ({
+  useVoiceAnswer: (options: UseVoiceAnswerOptions) => {
+    av.options = options
+    return {
+      supported: true,
+      status: av.status,
+      elapsedSeconds: 0,
+      maxSeconds: options.maxSeconds ?? 120,
+      error: av.error,
+      remaining: null,
+      start: av.start,
+      stop: av.stop,
+      cancel: av.cancel,
+      clearError: av.clearError,
+    }
+  },
+}))
+
+vi.mock('react-hot-toast', () => ({ default: Object.assign(vi.fn(), { error: vi.fn() }) }))
+
+// ── Helpers ───────────────────────────────────────────────────────────────────
+
+// Opt in to the next router version's behaviour, which also keeps its warnings out of the test output.
+const ROUTER_FUTURE = { v7_startTransition: true, v7_relativeSplatPath: true }
+
+const SESSION = 's1'
+const QUESTION_1 = 'Tell me about a time you fixed an outage.'
+const QUESTION_2 = 'How did you find the cause?'
+
+const ON: VoiceConfig = { enabled: true, tts_provider: 'browser', max_recording_seconds: 90 }
+
+const interviewer = (content: string): InterviewMessage => ({ role: 'interviewer', content })
+const candidate = (content: string): InterviewMessage => ({ role: 'candidate', content })
+
+function session(change: Partial<InterviewSession> = {}): InterviewSession {
+  return {
+    session_id: SESSION,
+    company: 'Amazon',
+    role: 'Backend Engineer',
+    messages: [interviewer(QUESTION_1)],
+    question_number: 1,
+    max_questions: 6,
+    session_complete: false,
+    feedback_ready: false,
+    sources: [],
+    notice: null,
+    ...change,
+  }
+}
+
+const ok = <T,>(data: T) => ({ data }) as AxiosResponse<T>
+const reply = (change: Partial<InterviewRespondResponse> = {}) =>
+  ok<InterviewRespondResponse>({
+    question: QUESTION_2,
+    session_complete: false,
+    question_number: 2,
+    max_questions: 6,
+    ...change,
+  })
+
+type Setup = {
+  config?: VoiceConfig | 'fails'
+  session?: Partial<InterviewSession>
+  remembered?: boolean
+  /** The settings answer only when the test calls `releaseConfig()`: slower than the interview. */
+  holdConfig?: boolean
+}
+
+let releaseConfig: () => void = () => {}
+
+async function open({ config = ON, session: change, remembered, holdConfig = false }: Setup = {}) {
+  if (remembered !== undefined) localStorage.setItem(READ_ALOUD_KEY, remembered ? '1' : '0')
+  const settingsAreSlow = holdConfig
+    ? new Promise<void>((resolve) => (releaseConfig = resolve))
+    : Promise.resolve()
+  vi.spyOn(candidateAPI, 'getVoiceConfig').mockImplementation(async () => {
+    await settingsAreSlow
+    if (config === 'fails') throw new Error('down')
+    return ok(config)
+  })
+  vi.spyOn(candidateAPI, 'getInterviewSession').mockResolvedValue(ok(session(change)))
+
+  const view = render(
+    <MemoryRouter initialEntries={[`/candidate/interview/${SESSION}`]} future={ROUTER_FUTURE}>
+      <Routes>
+        <Route path="/candidate/interview/:sessionId" element={<InterviewChat />} />
+        <Route path="/candidate/interview" element={<p>Interview setup page</p>} />
+        <Route path="/candidate/interview/:sessionId/feedback" element={<p>Feedback page</p>} />
+        <Route path="/candidate" element={<p>Dashboard page</p>} />
+      </Routes>
+    </MemoryRouter>,
+  )
+  await screen.findByText('Backend Engineer · Amazon')
+  // The settings arrive after the interview; wait until they have been asked and shown.
+  await waitFor(() => expect(candidateAPI.getVoiceConfig).toHaveBeenCalled())
+  await act(async () => {})
+  return view
+}
+
+const box = () => screen.getByPlaceholderText(/Type your answer/) as HTMLTextAreaElement
+const send = () => screen.getByRole('button', { name: 'Send answer' }) as HTMLButtonElement
+const type = (text: string) => fireEvent.change(box(), { target: { value: text } })
+const switchControl = () => screen.queryByRole('switch', { name: 'Read questions aloud' })
+const mic = () => screen.queryByRole('button', { name: 'Record your answer' }) as HTMLButtonElement | null
+const listenButtons = () => screen.queryAllByRole('button', { name: /Listen to this question|Stop reading/ })
+
+beforeEach(() => {
+  Element.prototype.scrollIntoView = vi.fn()
+  sp.options = undefined
+  sp.supported = true
+  sp.status = 'idle'
+  sp.fellBackFrom = null
+  sp.blocked = false
+  sp.error = null
+  av.options = undefined
+  av.status = 'idle'
+  av.error = null
+  for (const fn of [sp.speak, sp.stop, av.start, av.stop, av.cancel, av.clearError]) fn.mockClear()
+  vi.mocked(toast).mockClear()
+  vi.mocked(toast.error).mockClear()
+  localStorage.clear()
+})
+
+afterEach(() => {
+  cleanup()
+  vi.restoreAllMocks()
+  localStorage.clear()
+})
+
+// ── The screen without voice: what it did before, still does ──────────────────
+
+describe('typing an answer', () => {
+  it('shows the interview and the first question', async () => {
+    await open({ config: 'fails' })
+
+    expect(screen.getByText('Backend Engineer · Amazon')).toBeTruthy()
+    expect(screen.getByText('Question 1 of 6')).toBeTruthy()
+    expect(screen.getByText(QUESTION_1)).toBeTruthy()
+  })
+
+  it('sends the typed answer and shows the next question', async () => {
+    const respond = vi.spyOn(candidateAPI, 'respondToInterview').mockResolvedValue(reply())
+    await open({ config: 'fails' })
+
+    type('  I rolled back the deploy.  ')
+    fireEvent.click(send())
+
+    expect(await screen.findByText(QUESTION_2)).toBeTruthy()
+    expect(respond).toHaveBeenCalledWith(SESSION, 'I rolled back the deploy.')
+    expect(screen.getByText('I rolled back the deploy.')).toBeTruthy()
+    expect(box().value).toBe('')
+  })
+
+  it('sends on Enter, but not on Shift+Enter', async () => {
+    const respond = vi.spyOn(candidateAPI, 'respondToInterview').mockResolvedValue(reply())
+    await open({ config: 'fails' })
+    type('My answer')
+
+    fireEvent.keyDown(box(), { key: 'Enter', shiftKey: true })
+    expect(respond).not.toHaveBeenCalled()
+
+    fireEvent.keyDown(box(), { key: 'Enter' })
+    await screen.findByText(QUESTION_2)
+    expect(respond).toHaveBeenCalledTimes(1)
+  })
+
+  it('gives the answer back when sending fails', async () => {
+    vi.spyOn(candidateAPI, 'respondToInterview').mockRejectedValue(new Error('down'))
+    await open({ config: 'fails' })
+
+    type('My answer')
+    fireEvent.click(send())
+
+    await waitFor(() => expect(toast.error).toHaveBeenCalled())
+    expect(box().value).toBe('My answer')
+    expect(screen.queryByText('My answer', { selector: 'p' })).toBeNull()
+  })
+
+  it('does not send an empty answer', async () => {
+    const respond = vi.spyOn(candidateAPI, 'respondToInterview')
+    await open({ config: 'fails' })
+
+    type('   ')
+
+    expect(send().disabled).toBe(true)
+    expect(respond).not.toHaveBeenCalled()
+  })
+
+  it('offers the feedback when the interview is complete', async () => {
+    await open({
+      config: 'fails',
+      session: { session_complete: true, messages: [interviewer(QUESTION_1), candidate('A'), interviewer('Thanks.')] },
+    })
+
+    expect(screen.getByText(/last question/)).toBeTruthy()
+    expect(screen.queryByPlaceholderText(/Type your answer/)).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: /See my feedback/ }))
+    expect(await screen.findByText('Feedback page')).toBeTruthy()
+  })
+
+  it('goes back to the setup page when the interview cannot be loaded', async () => {
+    vi.spyOn(candidateAPI, 'getVoiceConfig').mockRejectedValue(new Error('down'))
+    vi.spyOn(candidateAPI, 'getInterviewSession').mockRejectedValue(new Error('gone'))
+
+    render(
+      <MemoryRouter initialEntries={[`/candidate/interview/${SESSION}`]} future={ROUTER_FUTURE}>
+        <Routes>
+          <Route path="/candidate/interview/:sessionId" element={<InterviewChat />} />
+          <Route path="/candidate/interview" element={<p>Interview setup page</p>} />
+        </Routes>
+      </MemoryRouter>,
+    )
+
+    expect(await screen.findByText('Interview setup page')).toBeTruthy()
+    expect(toast.error).toHaveBeenCalled()
+  })
+})
+
+// ── When voice is not available ───────────────────────────────────────────────
+
+describe('voice hidden', () => {
+  it('shows no voice control when the settings cannot be loaded', async () => {
+    await open({ config: 'fails' })
+
+    expect(mic()).toBeNull()
+    expect(switchControl()).toBeNull()
+    expect(listenButtons()).toHaveLength(0)
+    expect(box().disabled).toBe(false)
+  })
+
+  it('shows no voice control when the server switched voice off', async () => {
+    await open({ config: { ...ON, enabled: false } })
+
+    expect(mic()).toBeNull()
+    expect(switchControl()).toBeNull()
+    expect(listenButtons()).toHaveLength(0)
+  })
+
+  it('shows reading aloud but no microphone when speech to text is off (0 s)', async () => {
+    await open({ config: { ...ON, max_recording_seconds: 0 } })
+
+    expect(mic()).toBeNull()
+    expect(switchControl()).toBeTruthy()
+    expect(listenButtons()).toHaveLength(1)
+  })
+
+  it('shows the microphone but not reading aloud when this browser cannot speak', async () => {
+    sp.supported = false
+
+    await open()
+
+    expect(mic()).toBeTruthy()
+    expect(switchControl()).toBeNull()
+    expect(listenButtons()).toHaveLength(0)
+  })
+
+  it('shows no voice control once the interview is complete', async () => {
+    await open({
+      session: { session_complete: true, messages: [interviewer(QUESTION_1), candidate('A'), interviewer('Thanks.')] },
+    })
+
+    expect(mic()).toBeNull()
+    expect(switchControl()).toBeNull()
+  })
+})
+
+// ── What the settings decide ──────────────────────────────────────────────────
+
+describe('voice shown', () => {
+  it('shows the microphone, the switch (off) and a Listen button on each question', async () => {
+    await open({
+      session: { messages: [interviewer(QUESTION_1), candidate('A'), interviewer(QUESTION_2)] },
+    })
+
+    expect(mic()).toBeTruthy()
+    expect(switchControl()!.getAttribute('aria-checked')).toBe('false')
+    expect(listenButtons()).toHaveLength(2) // the candidate's own answer has none
+  })
+
+  it('gives the server voice setting to the speaker', async () => {
+    await open({ config: { ...ON, tts_provider: 'orpheus' } })
+
+    expect(sp.options?.provider).toBe('orpheus')
+  })
+
+  it('uses the browser voice until the server says otherwise', async () => {
+    await open({ config: 'fails' })
+
+    expect(sp.options?.provider).toBe('browser')
+  })
+
+  it('gives the longest answer to the microphone, and switches it on', async () => {
+    await open({ config: { ...ON, max_recording_seconds: 90 } })
+
+    expect(av.options).toMatchObject({ sessionId: SESSION, maxSeconds: 90, enabled: true })
+  })
+
+  it('keeps the microphone switched off while it is not offered', async () => {
+    await open({ config: { ...ON, max_recording_seconds: 0 } })
+
+    expect(av.options?.enabled).toBe(false)
+  })
+})
+
+// ── Reading a question again ──────────────────────────────────────────────────
+
+describe('Listen', () => {
+  it('reads that question when clicked, from the question list, with a key for the cache', async () => {
+    await open({
+      session: { messages: [interviewer(QUESTION_1), candidate('A'), interviewer(QUESTION_2)] },
+    })
+
+    fireEvent.click(listenButtons()[0]!)
+
+    expect(sp.speak).toHaveBeenCalledTimes(1)
+    expect(sp.speak.mock.calls[0]![0]).toMatchObject({ text: QUESTION_1, key: `${SESSION}:0` })
+  })
+
+  it('reads the second question with its own position', async () => {
+    await open({
+      session: { messages: [interviewer(QUESTION_1), candidate('A'), interviewer(QUESTION_2)] },
+    })
+
+    fireEvent.click(listenButtons()[1]!)
+
+    expect(sp.speak.mock.calls[0]![0]).toMatchObject({ text: QUESTION_2, key: `${SESSION}:2` })
+  })
+
+  it('asks the server for no clip when the browser voice is used', async () => {
+    await open()
+
+    fireEvent.click(listenButtons()[0]!)
+
+    expect((sp.speak.mock.calls[0]![0] as { fetchClip?: unknown }).fetchClip).toBeUndefined()
+  })
+
+  it('gets the clip from the server by position when the server makes the voice', async () => {
+    const clip = new Blob(['RIFF'])
+    const speakQuestion = vi.spyOn(candidateAPI, 'speakQuestion').mockResolvedValue(ok(clip))
+    await open({ config: { ...ON, tts_provider: 'orpheus' } })
+    fireEvent.click(listenButtons()[0]!)
+    const request = sp.speak.mock.calls[0]![0] as { fetchClip: (s: AbortSignal) => Promise<Blob> }
+    const signal = new AbortController().signal
+
+    const got = await request.fetchClip(signal)
+
+    expect(got).toBe(clip)
+    expect(speakQuestion).toHaveBeenCalledWith(SESSION, 0, signal)
+  })
+
+  it('asks the server for the clip of the question that was clicked, by its position', async () => {
+    const speakQuestion = vi.spyOn(candidateAPI, 'speakQuestion').mockResolvedValue(ok(new Blob(['RIFF'])))
+    await open({
+      config: { ...ON, tts_provider: 'orpheus' },
+      session: { messages: [interviewer(QUESTION_1), candidate('A'), interviewer(QUESTION_2)] },
+    })
+    fireEvent.click(listenButtons()[1]!)
+    const request = sp.speak.mock.calls[0]![0] as { fetchClip: (s: AbortSignal) => Promise<Blob> }
+
+    await request.fetchClip(new AbortController().signal)
+
+    expect(speakQuestion.mock.calls[0]![1]).toBe(2)
+  })
+
+  it('shows "stop" on the question being read, and on no other', async () => {
+    sp.status = 'speaking'
+    await open({
+      session: { messages: [interviewer(QUESTION_1), candidate('A'), interviewer(QUESTION_2)] },
+    })
+    fireEvent.click(listenButtons()[1]!)
+
+    const labels = listenButtons().map((button) => button.getAttribute('aria-label'))
+
+    expect(labels).toEqual(['Listen to this question', 'Stop reading'])
+  })
+
+  it('stops reading when the stop button is clicked', async () => {
+    sp.status = 'speaking'
+    await open()
+    fireEvent.click(listenButtons()[0]!)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Stop reading' }))
+
+    expect(sp.stop).toHaveBeenCalled()
+  })
+})
+
+// ── The switch ────────────────────────────────────────────────────────────────
+
+describe('Read questions aloud', () => {
+  it('reads the waiting question at once when it is switched on, and remembers it', async () => {
+    await open()
+
+    fireEvent.click(switchControl()!)
+
+    expect(sp.speak).toHaveBeenCalledTimes(1)
+    expect(sp.speak.mock.calls[0]![0]).toMatchObject({ text: QUESTION_1, key: `${SESSION}:0` })
+    expect(switchControl()!.getAttribute('aria-checked')).toBe('true')
+    expect(localStorage.getItem(READ_ALOUD_KEY)).toBe('1')
+  })
+
+  it('reads nothing when it is switched on while an answer is waiting for its reply', async () => {
+    await open({ session: { messages: [interviewer(QUESTION_1), candidate('A')] } })
+
+    fireEvent.click(switchControl()!)
+
+    expect(sp.speak).not.toHaveBeenCalled()
+  })
+
+  it('stops the voice when it is switched off, and remembers it', async () => {
+    await open({ remembered: true })
+    sp.speak.mockClear()
+
+    fireEvent.click(switchControl()!)
+
+    expect(sp.stop).toHaveBeenCalled()
+    expect(switchControl()!.getAttribute('aria-checked')).toBe('false')
+    expect(localStorage.getItem(READ_ALOUD_KEY)).toBe('0')
+  })
+
+  it('is on when the candidate chose that last time', async () => {
+    await open({ remembered: true })
+
+    expect(switchControl()!.getAttribute('aria-checked')).toBe('true')
+  })
+})
+
+// ── Reading the question that arrives ─────────────────────────────────────────
+
+describe('reading new questions', () => {
+  it('reads the question that is waiting when the page opens, if the candidate chose that', async () => {
+    await open({ remembered: true })
+
+    expect(sp.speak).toHaveBeenCalledTimes(1)
+    expect(sp.speak.mock.calls[0]![0]).toMatchObject({ text: QUESTION_1 })
+  })
+
+  it('waits for the settings when the interview arrives first, then reads the question', async () => {
+    await open({ remembered: true, holdConfig: true })
+    expect(sp.speak).not.toHaveBeenCalled() // the interview is shown, the settings are not here yet
+
+    await act(async () => releaseConfig())
+
+    await waitFor(() => expect(sp.speak).toHaveBeenCalledTimes(1))
+    expect(sp.speak.mock.calls[0]![0]).toMatchObject({ text: QUESTION_1 })
+  })
+
+  it('reads nothing, after waiting, when the settings turn out to say no', async () => {
+    await open({ remembered: true, holdConfig: true, config: { ...ON, enabled: false } })
+
+    await act(async () => releaseConfig())
+
+    expect(sp.speak).not.toHaveBeenCalled()
+  })
+
+  it('reads it only once, not again when the screen redraws', async () => {
+    await open({ remembered: true })
+
+    type('typing…')
+    type('typing more…')
+
+    expect(sp.speak).toHaveBeenCalledTimes(1)
+  })
+
+  it('reads nothing when reading aloud is off', async () => {
+    await open({ remembered: false })
+
+    expect(sp.speak).not.toHaveBeenCalled()
+  })
+
+  it('reads nothing when the server switched voice off, even if chosen before', async () => {
+    await open({ config: { ...ON, enabled: false }, remembered: true })
+
+    expect(sp.speak).not.toHaveBeenCalled()
+  })
+
+  it('reads nothing when the settings could not be loaded', async () => {
+    await open({ config: 'fails', remembered: true })
+
+    expect(sp.speak).not.toHaveBeenCalled()
+  })
+
+  it('reads nothing in a browser that cannot speak', async () => {
+    sp.supported = false
+
+    await open({ remembered: true })
+
+    expect(sp.speak).not.toHaveBeenCalled()
+  })
+
+  it('reads nothing when the interview is already complete', async () => {
+    await open({
+      remembered: true,
+      session: { session_complete: true, messages: [interviewer(QUESTION_1), candidate('A'), interviewer('Thanks.')] },
+    })
+
+    expect(sp.speak).not.toHaveBeenCalled()
+  })
+
+  it('reads nothing on opening when the last message is the candidate’s', async () => {
+    await open({ remembered: true, session: { messages: [interviewer(QUESTION_1), candidate('A')] } })
+
+    expect(sp.speak).not.toHaveBeenCalled()
+  })
+
+  it('reads the next question when it arrives, and stops the voice when an answer is sent', async () => {
+    vi.spyOn(candidateAPI, 'respondToInterview').mockResolvedValue(reply())
+    await open({ remembered: true })
+    sp.speak.mockClear()
+
+    type('My answer')
+    fireEvent.click(send())
+    await screen.findByText(QUESTION_2)
+
+    expect(sp.stop).toHaveBeenCalled()
+    expect(sp.speak).toHaveBeenCalledTimes(1)
+    expect(sp.speak.mock.calls[0]![0]).toMatchObject({ text: QUESTION_2, key: `${SESSION}:2` })
+  })
+
+  it('does not read the next question when reading aloud is off', async () => {
+    vi.spyOn(candidateAPI, 'respondToInterview').mockResolvedValue(reply())
+    await open({ remembered: false })
+
+    type('My answer')
+    fireEvent.click(send())
+    await screen.findByText(QUESTION_2)
+
+    expect(sp.speak).not.toHaveBeenCalled()
+  })
+
+  it('reads the closing words of an interview that has just ended', async () => {
+    vi.spyOn(candidateAPI, 'respondToInterview').mockResolvedValue(
+      reply({ question: 'Thank you, that is all.', session_complete: true }),
+    )
+    await open({ remembered: true })
+    sp.speak.mockClear()
+
+    type('My last answer')
+    fireEvent.click(send())
+    await screen.findByText('Thank you, that is all.')
+
+    expect(sp.speak.mock.calls[0]![0]).toMatchObject({ text: 'Thank you, that is all.' })
+  })
+
+  it('does not read a question when sending failed', async () => {
+    vi.spyOn(candidateAPI, 'respondToInterview').mockRejectedValue(new Error('down'))
+    await open({ remembered: true })
+    sp.speak.mockClear()
+
+    type('My answer')
+    fireEvent.click(send())
+    await waitFor(() => expect(toast.error).toHaveBeenCalled())
+
+    expect(sp.speak).not.toHaveBeenCalled()
+  })
+})
+
+describe('when the browser needs a click', () => {
+  it('shows a Play button that reads the waiting question', async () => {
+    sp.blocked = true
+    await open()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Play' }))
+
+    expect(sp.speak).toHaveBeenCalledTimes(1)
+    expect(sp.speak.mock.calls[0]![0]).toMatchObject({ text: QUESTION_1 })
+  })
+
+  it('says when the browser voice was used instead of the server’s', async () => {
+    sp.fellBackFrom = 'org_minute'
+
+    await open()
+
+    expect(screen.getByText("Using your browser's voice.")).toBeTruthy()
+  })
+
+  it('says nothing about reading aloud when all is well', async () => {
+    await open()
+
+    expect(screen.queryByText(/browser's voice|needs a click|could not read/)).toBeNull()
+  })
+})
+
+// ── The microphone ────────────────────────────────────────────────────────────
+
+describe('speaking an answer', () => {
+  it('stops the interviewer before the microphone opens', async () => {
+    await open()
+    const order: string[] = []
+    sp.stop.mockImplementation(() => order.push('stop speaking'))
+    av.start.mockImplementation(async () => {
+      order.push('start recording')
+    })
+
+    fireEvent.click(mic()!)
+
+    await waitFor(() => expect(order).toEqual(['stop speaking', 'start recording']))
+  })
+
+  it('puts the words in the empty answer box and moves the cursor there', async () => {
+    await open()
+
+    act(() => av.options!.onText('I rolled back the deploy.'))
+
+    expect(box().value).toBe('I rolled back the deploy.')
+    expect(document.activeElement).toBe(box())
+  })
+
+  it('adds the words after what was typed, to be edited', async () => {
+    await open()
+    type('First I looked at the logs. ')
+
+    act(() => av.options!.onText('Then I rolled back.'))
+
+    expect(box().value).toBe('First I looked at the logs. Then I rolled back.')
+  })
+
+  it('adds a second recording after the first', async () => {
+    await open()
+
+    act(() => av.options!.onText('One.'))
+    act(() => av.options!.onText('Two.'))
+
+    expect(box().value).toBe('One. Two.')
+  })
+
+  it('does not send the words by itself', async () => {
+    const respond = vi.spyOn(candidateAPI, 'respondToInterview')
+    await open()
+
+    act(() => av.options!.onText('I rolled back the deploy.'))
+
+    expect(respond).not.toHaveBeenCalled()
+  })
+
+  it('cuts the words that do not fit in the box, and says so', async () => {
+    await open()
+    type('x'.repeat(3990))
+
+    act(() => av.options!.onText('y'.repeat(50)))
+
+    expect(box().value).toHaveLength(4000)
+    expect(toast).toHaveBeenCalledTimes(1)
+    expect(vi.mocked(toast).mock.calls[0]![0]).toMatch(/box is full/)
+  })
+
+  it('says nothing when the words fit exactly', async () => {
+    await open()
+    type('x'.repeat(3990))
+
+    act(() => av.options!.onText('y'.repeat(9)))
+
+    expect(box().value).toHaveLength(4000)
+    expect(toast).not.toHaveBeenCalled()
+  })
+
+  it('lets the answer be sent after the words were edited', async () => {
+    const respond = vi.spyOn(candidateAPI, 'respondToInterview').mockResolvedValue(reply())
+    await open()
+    act(() => av.options!.onText('I rolled back the deploy.'))
+
+    type('I rolled back the bad deploy.')
+    fireEvent.click(send())
+
+    await screen.findByText(QUESTION_2)
+    expect(respond).toHaveBeenCalledWith(SESSION, 'I rolled back the bad deploy.')
+  })
+
+  it('throws the recording away when the answer is sent while recording', async () => {
+    vi.spyOn(candidateAPI, 'respondToInterview').mockResolvedValue(reply())
+    av.status = 'recording'
+    await open()
+    type('Typed answer')
+
+    fireEvent.click(send())
+    await screen.findByText(QUESTION_2)
+
+    expect(av.cancel).toHaveBeenCalledTimes(1)
+  })
+
+  it('stops waiting for a transcript when the answer is sent', async () => {
+    vi.spyOn(candidateAPI, 'respondToInterview').mockResolvedValue(reply())
+    av.status = 'transcribing'
+    await open()
+    type('Typed answer')
+
+    fireEvent.click(send())
+    await screen.findByText(QUESTION_2)
+
+    expect(av.cancel).toHaveBeenCalledTimes(1)
+  })
+
+  it('leaves the microphone alone when the answer is sent while it is idle', async () => {
+    vi.spyOn(candidateAPI, 'respondToInterview').mockResolvedValue(reply())
+    await open()
+    type('Typed answer')
+
+    fireEvent.click(send())
+    await screen.findByText(QUESTION_2)
+
+    expect(av.cancel).not.toHaveBeenCalled()
+  })
+
+  it('does not let a new recording start while the answer is being sent', async () => {
+    let finish: (response: AxiosResponse<InterviewRespondResponse>) => void = () => {}
+    vi.spyOn(candidateAPI, 'respondToInterview').mockImplementation(
+      () => new Promise((resolve) => (finish = resolve)),
+    )
+    await open()
+    type('Typed answer')
+
+    fireEvent.click(send())
+    await waitFor(() => expect(mic()!.disabled).toBe(true))
+    await act(async () => finish(reply()))
+
+    await waitFor(() => expect(mic()!.disabled).toBe(false))
+  })
+
+  it('shows what went wrong with the recording, and leaves typing open', async () => {
+    av.error = 'The microphone is blocked.'
+
+    await open()
+
+    expect(screen.getByRole('alert').textContent).toContain('The microphone is blocked.')
+    expect(box().disabled).toBe(false)
+  })
+})
