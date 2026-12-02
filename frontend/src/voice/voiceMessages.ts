@@ -7,12 +7,16 @@
  * - `transcribeMessage`: the call that turns a recording into text (a VoiceError).
  * - `speechNotice`: reading a question aloud (the state of useSpeech).
  *
+ * And two lines for a recording in progress (task 9): `recordingHint`, under the stop
+ * button, and `recordingAnnouncement`, for screen readers.
+ *
  * Typing is always available, so each message that blocks listening says so.
  * See docs/architecture/voice.md ("Voice controls").
  */
 
 import type { VoiceError } from '../shared/errors'
-import type { RecorderErrorCode } from './recorderSupport'
+import { formatClock, type RecorderErrorCode } from './recorderSupport'
+import type { AudioLevel } from './useAudioLevel'
 import type { Speech } from './useSpeech'
 
 export const TYPE_INSTEAD = 'You can type your answer instead.'
@@ -88,4 +92,29 @@ export function speechNotice(speech: Pick<Speech, 'blocked' | 'error' | 'fellBac
   }
   if (speech.fellBackFrom !== null) return "Using your browser's voice."
   return null
+}
+
+export interface RecordingView {
+  elapsedSeconds: number
+  maxSeconds: number
+  /** A pause will end the recording by itself (hands-free, and the sound can be measured). */
+  autoStop: boolean
+  level: Pick<AudioLevel, 'speaking' | 'heardSpeech'>
+}
+
+/**
+ * The line under the stop button while recording: the time, then what to do. By hand,
+ * it says to click. Hands-free, it says what the microphone is waiting for or hearing.
+ */
+export function recordingHint(view: RecordingView): string {
+  const clock = `Recording ${formatClock(view.elapsedSeconds)} / ${formatClock(view.maxSeconds)}.`
+  if (!view.autoStop) return `${clock} Click to stop.`
+  if (!view.level.heardSpeech) return `${clock} Waiting for you to speak.`
+  if (view.level.speaking) return `${clock} Hearing you. It stops when you pause.`
+  return `${clock} It stops when you pause.`
+}
+
+/** What a screen reader hears when recording starts. Not repeated as the time moves on. */
+export function recordingAnnouncement(autoStop: boolean): string {
+  return autoStop ? 'Recording started. It stops when you pause.' : 'Recording started.'
 }

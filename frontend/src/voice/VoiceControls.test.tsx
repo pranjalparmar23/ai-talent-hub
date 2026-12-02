@@ -2,7 +2,13 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { VoiceAnswer } from './useVoiceAnswer'
-import { AnswerVoice, ListenButton, ReadAloudSwitch, SpeechNotice } from './VoiceControls'
+import {
+  AnswerVoice,
+  HandsFreeSwitch,
+  ListenButton,
+  ReadAloudSwitch,
+  SpeechNotice,
+} from './VoiceControls'
 
 afterEach(cleanup)
 
@@ -22,6 +28,15 @@ function answer(change: Partial<VoiceAnswer> = {}): VoiceAnswer {
     clearError: vi.fn(),
     ...change,
   }
+}
+
+const LEVEL: VoiceAnswer['level'] = {
+  available: true,
+  phase: 'waiting',
+  meter: 0,
+  speaking: false,
+  heardSpeech: false,
+  outcome: null,
 }
 
 const button = (name: string | RegExp) => screen.getByRole('button', { name }) as HTMLButtonElement
@@ -257,6 +272,257 @@ describe('AnswerVoice: messages', () => {
 
     expect(screen.queryByText(/running low/)).toBeNull()
     expect(screen.getByRole('alert')).toBeTruthy()
+  })
+})
+
+// ── The volume meter and the hands-free line ─────────────────────────────────────
+
+describe('AnswerVoice: the volume meter', () => {
+  const meter = () => screen.getByRole('meter')
+  const bar = () => meter().firstElementChild as HTMLElement
+
+  it('is shown while recording, with a name and a range', () => {
+    render(<AnswerVoice voice={answer({ status: 'recording', level: { ...LEVEL, meter: 0.4 } })} />)
+
+    expect(meter().getAttribute('aria-label')).toBe('Microphone volume')
+    expect(meter().getAttribute('aria-valuemin')).toBe('0')
+    expect(meter().getAttribute('aria-valuemax')).toBe('100')
+    expect(meter().getAttribute('aria-valuenow')).toBe('40')
+  })
+
+  it('fills as much as the sound', () => {
+    const { rerender } = render(
+      <AnswerVoice voice={answer({ status: 'recording', level: { ...LEVEL, meter: 0 } })} />,
+    )
+    expect(bar().style.width).toBe('0%')
+
+    rerender(<AnswerVoice voice={answer({ status: 'recording', level: { ...LEVEL, meter: 0.7 } })} />)
+    expect(bar().style.width).toBe('70%')
+    expect(meter().getAttribute('aria-valuenow')).toBe('70')
+
+    rerender(<AnswerVoice voice={answer({ status: 'recording', level: { ...LEVEL, meter: 1 } })} />)
+    expect(bar().style.width).toBe('100%')
+  })
+
+  it.each([
+    [1.5, '100%'],
+    [-0.3, '0%'],
+    [Number.NaN, '0%'],
+    [Number.POSITIVE_INFINITY, '0%'],
+  ])('keeps a reading of %s inside the bar (%s)', (value, width) => {
+    render(<AnswerVoice voice={answer({ status: 'recording', level: { ...LEVEL, meter: value } })} />)
+
+    expect(bar().style.width).toBe(width)
+  })
+
+  it('is green while the candidate speaks and grey otherwise', () => {
+    const { rerender } = render(<AnswerVoice voice={answer({ status: 'recording', level: LEVEL })} />)
+    expect(meter().getAttribute('data-speaking')).toBe('false')
+    expect(bar().className).toContain('bg-[#8996AD]')
+    expect(bar().className).not.toContain('bg-[#7CFFC4]')
+
+    rerender(
+      <AnswerVoice
+        voice={answer({ status: 'recording', level: { ...LEVEL, speaking: true, heardSpeech: true } })}
+      />,
+    )
+    expect(meter().getAttribute('data-speaking')).toBe('true')
+    expect(bar().className).toContain('bg-[#7CFFC4]')
+    expect(bar().className).not.toContain('bg-[#8996AD]')
+  })
+
+  it('goes by whether the candidate is speaking now, not by whether they spoke before', () => {
+    render(
+      <AnswerVoice
+        voice={answer({ status: 'recording', level: { ...LEVEL, speaking: false, heardSpeech: true } })}
+      />,
+    )
+
+    expect(meter().getAttribute('data-speaking')).toBe('false')
+    expect(bar().className).toContain('bg-[#8996AD]')
+  })
+
+  it('rounds the percentage to the nearest whole number', () => {
+    render(<AnswerVoice voice={answer({ status: 'recording', level: { ...LEVEL, meter: 0.456 } })} />)
+
+    expect(meter().getAttribute('aria-valuenow')).toBe('46')
+    expect(bar().style.width).toBe('46%')
+  })
+
+  it('does not animate for people who ask their system for less motion', () => {
+    render(<AnswerVoice voice={answer({ status: 'recording', level: LEVEL })} />)
+
+    expect(bar().className).toContain('motion-reduce:transition-none')
+  })
+
+  it.each(['idle', 'requesting', 'transcribing'] as const)('is not shown while %s', (status) => {
+    render(<AnswerVoice voice={answer({ status, level: { ...LEVEL, meter: 0.5 } })} />)
+
+    expect(screen.queryByRole('meter')).toBeNull()
+  })
+
+  it('is not shown when this browser cannot measure the sound', () => {
+    render(<AnswerVoice voice={answer({ status: 'recording', level: { ...LEVEL, available: false } })} />)
+
+    expect(screen.queryByRole('meter')).toBeNull()
+    expect(screen.getByText('Recording 0:00 / 2:00. Click to stop.')).toBeTruthy()
+  })
+})
+
+describe('AnswerVoice: hands-free', () => {
+  it('says it is waiting for the candidate to speak', () => {
+    render(<AnswerVoice voice={answer({ status: 'recording', autoStop: true, level: LEVEL })} />)
+
+    expect(screen.getByText('Recording 0:00 / 2:00. Waiting for you to speak.')).toBeTruthy()
+  })
+
+  it('says it hears the candidate, and then that it stops on a pause', () => {
+    const { rerender } = render(
+      <AnswerVoice
+        voice={answer({
+          status: 'recording',
+          autoStop: true,
+          elapsedSeconds: 4,
+          level: { ...LEVEL, speaking: true, heardSpeech: true },
+        })}
+      />,
+    )
+    expect(screen.getByText('Recording 0:04 / 2:00. Hearing you. It stops when you pause.')).toBeTruthy()
+
+    rerender(
+      <AnswerVoice
+        voice={answer({
+          status: 'recording',
+          autoStop: true,
+          elapsedSeconds: 5,
+          level: { ...LEVEL, speaking: false, heardSpeech: true },
+        })}
+      />,
+    )
+    expect(screen.getByText('Recording 0:05 / 2:00. It stops when you pause.')).toBeTruthy()
+  })
+
+  it('keeps the old line when stopping is by hand, whatever the sound does', () => {
+    render(
+      <AnswerVoice
+        voice={answer({
+          status: 'recording',
+          autoStop: false,
+          level: { ...LEVEL, speaking: true, heardSpeech: true },
+        })}
+      />,
+    )
+
+    expect(screen.getByText('Recording 0:00 / 2:00. Click to stop.')).toBeTruthy()
+  })
+
+  it('can still be stopped by a click', () => {
+    const voice = answer({ status: 'recording', autoStop: true, level: LEVEL })
+    render(<AnswerVoice voice={voice} />)
+
+    fireEvent.click(button('Stop recording'))
+
+    expect(voice.stop).toHaveBeenCalledTimes(1)
+  })
+
+  it('can be cancelled', () => {
+    const voice = answer({ status: 'recording', autoStop: true, level: LEVEL })
+    render(<AnswerVoice voice={voice} />)
+
+    fireEvent.click(button('Cancel'))
+
+    expect(voice.cancel).toHaveBeenCalledTimes(1)
+  })
+
+  it('tells a screen reader that it stops on a pause, once', () => {
+    const { rerender } = render(
+      <AnswerVoice voice={answer({ status: 'recording', autoStop: true, level: LEVEL })} />,
+    )
+    const announced = () => screen.getByRole('status').textContent
+    expect(announced()).toBe('Recording started. It stops when you pause.')
+
+    rerender(
+      <AnswerVoice
+        voice={answer({
+          status: 'recording',
+          autoStop: true,
+          elapsedSeconds: 9,
+          level: { ...LEVEL, meter: 0.8, speaking: true, heardSpeech: true },
+        })}
+      />,
+    )
+    expect(announced()).toBe('Recording started. It stops when you pause.')
+  })
+
+  it('shows the message when nobody spoke, and the microphone ready again', () => {
+    const voice = answer({
+      status: 'idle',
+      error: 'We did not hear anything, so nothing was sent. Click the microphone to try again, or type your answer.',
+    })
+    render(<AnswerVoice voice={voice} />)
+
+    expect(screen.getByRole('alert').textContent).toContain('We did not hear anything')
+    fireEvent.click(button('Record your answer'))
+    expect(voice.start).toHaveBeenCalledTimes(1)
+  })
+})
+
+// ── HandsFreeSwitch ───────────────────────────────────────────────────────────
+
+describe('HandsFreeSwitch', () => {
+  it('is a switch with a name, off', () => {
+    render(<HandsFreeSwitch on={false} onChange={() => {}} />)
+
+    const control = screen.getByRole('switch', { name: 'Hands-free answers' })
+    expect(control.getAttribute('aria-checked')).toBe('false')
+  })
+
+  it('is on when on', () => {
+    render(<HandsFreeSwitch on onChange={() => {}} />)
+
+    expect(screen.getByRole('switch').getAttribute('aria-checked')).toBe('true')
+  })
+
+  it('asks to switch on when it is off', () => {
+    const onChange = vi.fn()
+    render(<HandsFreeSwitch on={false} onChange={onChange} />)
+
+    fireEvent.click(screen.getByRole('switch'))
+
+    expect(onChange).toHaveBeenCalledTimes(1)
+    expect(onChange).toHaveBeenCalledWith(true)
+  })
+
+  it('asks to switch off when it is on', () => {
+    const onChange = vi.fn()
+    render(<HandsFreeSwitch on onChange={onChange} />)
+
+    fireEvent.click(screen.getByRole('switch'))
+
+    expect(onChange).toHaveBeenCalledTimes(1)
+    expect(onChange).toHaveBeenCalledWith(false)
+  })
+
+  it('explains itself in a tooltip', () => {
+    render(<HandsFreeSwitch on={false} onChange={() => {}} />)
+
+    expect(screen.getByRole('switch').getAttribute('title')).toBe(
+      'The microphone opens after each question and stops when you pause',
+    )
+  })
+
+  it('looks different when on, so it can be seen at a glance', () => {
+    const { rerender } = render(<HandsFreeSwitch on={false} onChange={() => {}} />)
+    const off = screen.getByRole('switch').className
+    rerender(<HandsFreeSwitch on onChange={() => {}} />)
+    expect(screen.getByRole('switch').className).not.toBe(off)
+    expect(screen.getByRole('switch').className).toContain('text-[#7CFFC4]')
+  })
+
+  it('is not a submit button, so it cannot send the form it sits in', () => {
+    render(<HandsFreeSwitch on={false} onChange={() => {}} />)
+
+    expect(screen.getByRole('switch').getAttribute('type')).toBe('button')
   })
 })
 

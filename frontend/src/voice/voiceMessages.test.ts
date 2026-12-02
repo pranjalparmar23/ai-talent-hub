@@ -4,6 +4,8 @@ import type { RecorderErrorCode } from './recorderSupport'
 import {
   TYPE_INSTEAD,
   recorderMessage,
+  recordingAnnouncement,
+  recordingHint,
   speechNotice,
   transcribeMessage,
   waitPhrase,
@@ -287,5 +289,67 @@ describe('speechNotice', () => {
     ]
 
     expect(new Set(lines).size).toBe(4)
+  })
+})
+
+// ── recordingHint and recordingAnnouncement ───────────────────────────────────
+
+describe('recordingHint', () => {
+  const view = (change: Partial<Parameters<typeof recordingHint>[0]> = {}) => ({
+    elapsedSeconds: 7,
+    maxSeconds: 120,
+    autoStop: false,
+    level: { speaking: false, heardSpeech: false },
+    ...change,
+  })
+
+  it('tells the candidate to click when stopping is by hand', () => {
+    expect(recordingHint(view())).toBe('Recording 0:07 / 2:00. Click to stop.')
+  })
+
+  it('does not change with the sound when stopping is by hand', () => {
+    const line = recordingHint(view())
+    expect(recordingHint(view({ level: { speaking: true, heardSpeech: true } }))).toBe(line)
+    expect(recordingHint(view({ level: { speaking: false, heardSpeech: true } }))).toBe(line)
+  })
+
+  it('writes the time and the longest answer as minutes and seconds', () => {
+    expect(recordingHint(view({ elapsedSeconds: 65 }))).toContain('1:05 / 2:00')
+    expect(recordingHint(view({ elapsedSeconds: 0, maxSeconds: 45 }))).toContain('0:00 / 0:45')
+    expect(recordingHint(view({ autoStop: true, elapsedSeconds: 65 }))).toContain('1:05 / 2:00')
+  })
+
+  it('says it is waiting for the candidate to speak, hands-free, until they have', () => {
+    expect(recordingHint(view({ autoStop: true }))).toBe('Recording 0:07 / 2:00. Waiting for you to speak.')
+  })
+
+  it('says it hears the candidate, and when it will stop, while they speak', () => {
+    const line = recordingHint(view({ autoStop: true, level: { speaking: true, heardSpeech: true } }))
+    expect(line).toBe('Recording 0:07 / 2:00. Hearing you. It stops when you pause.')
+  })
+
+  it('says when it will stop during a pause', () => {
+    const line = recordingHint(view({ autoStop: true, level: { speaking: false, heardSpeech: true } }))
+    expect(line).toBe('Recording 0:07 / 2:00. It stops when you pause.')
+  })
+
+  it('gives a different line for each of the four cases', () => {
+    const lines = [
+      recordingHint(view()),
+      recordingHint(view({ autoStop: true })),
+      recordingHint(view({ autoStop: true, level: { speaking: true, heardSpeech: true } })),
+      recordingHint(view({ autoStop: true, level: { speaking: false, heardSpeech: true } })),
+    ]
+    expect(new Set(lines).size).toBe(4)
+  })
+})
+
+describe('recordingAnnouncement', () => {
+  it('says recording has started', () => {
+    expect(recordingAnnouncement(false)).toBe('Recording started.')
+  })
+
+  it('also says it will stop on a pause, hands-free', () => {
+    expect(recordingAnnouncement(true)).toBe('Recording started. It stops when you pause.')
   })
 })

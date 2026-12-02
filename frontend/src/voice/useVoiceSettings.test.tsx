@@ -4,7 +4,12 @@ import { act, renderHook } from '@testing-library/react'
 import type { AxiosResponse } from 'axios'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { candidateAPI, type VoiceConfig } from '../services/api'
-import { READ_ALOUD_KEY, normalizeVoiceConfig, useVoiceSettings } from './useVoiceSettings'
+import {
+  HANDS_FREE_KEY,
+  READ_ALOUD_KEY,
+  normalizeVoiceConfig,
+  useVoiceSettings,
+} from './useVoiceSettings'
 
 const CONFIG: VoiceConfig = { enabled: true, tts_provider: 'browser', max_recording_seconds: 120 }
 
@@ -327,6 +332,165 @@ describe('useVoiceSettings: read questions aloud', () => {
 
     const { result } = await open()
     act(() => result.current.setReadAloud(true))
+
+    for (const spy of spies) expect(spy).not.toHaveBeenCalled()
+  })
+})
+
+describe('useVoiceSettings: hands-free answers', () => {
+  it('uses its own key, which holds a yes or a no', () => {
+    expect(HANDS_FREE_KEY).toBe('voice.handsFree')
+    expect(HANDS_FREE_KEY).not.toBe(READ_ALOUD_KEY)
+  })
+
+  it('is off until the candidate switches it on', async () => {
+    const { result } = await open()
+
+    expect(result.current.handsFree).toBe(false)
+  })
+
+  it('switches on and off, and remembers it', async () => {
+    const { result } = await open()
+
+    act(() => result.current.setHandsFree(true))
+    expect(result.current.handsFree).toBe(true)
+    expect(localStorage.getItem(HANDS_FREE_KEY)).toBe('1')
+
+    act(() => result.current.setHandsFree(false))
+    expect(result.current.handsFree).toBe(false)
+    expect(localStorage.getItem(HANDS_FREE_KEY)).toBe('0')
+  })
+
+  it('starts on when the candidate chose it last time', async () => {
+    localStorage.setItem(HANDS_FREE_KEY, '1')
+
+    const { result } = await open()
+
+    expect(result.current.handsFree).toBe(true)
+  })
+
+  it.each(['0', '', 'true', 'yes', '2'])('starts off for a stored "%s"', async (stored) => {
+    localStorage.setItem(HANDS_FREE_KEY, stored)
+
+    const { result } = await open()
+
+    expect(result.current.handsFree).toBe(false)
+  })
+
+  it('is independent of reading questions aloud', async () => {
+    const { result } = await open()
+
+    act(() => result.current.setHandsFree(true))
+    expect(result.current.readAloud).toBe(false)
+    expect(localStorage.getItem(READ_ALOUD_KEY)).toBeNull()
+
+    act(() => result.current.setReadAloud(true))
+    act(() => result.current.setHandsFree(false))
+    expect(result.current.readAloud).toBe(true)
+    expect(localStorage.getItem(READ_ALOUD_KEY)).toBe('1')
+  })
+
+  it('does not read the reading-aloud choice as its own', async () => {
+    localStorage.setItem(READ_ALOUD_KEY, '1')
+
+    const { result } = await open()
+
+    expect(result.current.readAloud).toBe(true)
+    expect(result.current.handsFree).toBe(false)
+  })
+
+  it('is not on before the server has answered, even if chosen', () => {
+    localStorage.setItem(HANDS_FREE_KEY, '1')
+    ask(() => new Promise(() => {}))
+
+    const { result } = renderHook(() => useVoiceSettings())
+
+    expect(result.current.handsFree).toBe(false)
+  })
+
+  it('is not on when the server switched voice off, but the choice is kept', async () => {
+    localStorage.setItem(HANDS_FREE_KEY, '1')
+
+    const { result } = await open({ ...CONFIG, enabled: false })
+
+    expect(result.current.handsFree).toBe(false)
+    expect(localStorage.getItem(HANDS_FREE_KEY)).toBe('1')
+  })
+
+  it('is not on when speech to text is off (0 s), because there is no microphone, but the choice is kept', async () => {
+    localStorage.setItem(HANDS_FREE_KEY, '1')
+
+    const { result } = await open({ ...CONFIG, max_recording_seconds: 0 })
+
+    expect(result.current.micAvailable).toBe(false)
+    expect(result.current.handsFree).toBe(false)
+    expect(localStorage.getItem(HANDS_FREE_KEY)).toBe('1')
+  })
+
+  it('is not on when the server could not be asked', async () => {
+    localStorage.setItem(HANDS_FREE_KEY, '1')
+    ask(async () => {
+      throw new Error('down')
+    })
+
+    const { result } = renderHook(() => useVoiceSettings())
+    await settle()
+
+    expect(result.current.handsFree).toBe(false)
+  })
+
+  it('keeps working when the browser has no usable storage', async () => {
+    vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
+      throw new Error('blocked')
+    })
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new Error('blocked')
+    })
+
+    const { result } = await open()
+    expect(result.current.handsFree).toBe(false)
+
+    act(() => result.current.setHandsFree(true))
+    expect(result.current.handsFree).toBe(true)
+  })
+
+  it('gives the same function on every render', async () => {
+    const { result, rerender } = await open()
+    const first = result.current.setHandsFree
+
+    rerender()
+
+    expect(result.current.setHandsFree).toBe(first)
+    expect(result.current.setHandsFree).not.toBe(result.current.setReadAloud)
+  })
+
+  it('keeps the same function after the choice changes', async () => {
+    const { result } = await open()
+    const first = result.current.setHandsFree
+
+    act(() => result.current.setHandsFree(true))
+
+    expect(result.current.setHandsFree).toBe(first)
+  })
+
+  it('stores only the yes or no for each choice, and nothing before one is made', async () => {
+    const { result } = await open()
+    expect(localStorage.length).toBe(0)
+
+    act(() => result.current.setHandsFree(true))
+    expect(localStorage.length).toBe(1)
+
+    act(() => result.current.setReadAloud(true))
+    expect(localStorage.length).toBe(2)
+  })
+
+  it('writes nothing to the console', async () => {
+    const spies = (['log', 'info', 'warn', 'error', 'debug'] as const).map((name) =>
+      vi.spyOn(console, name).mockImplementation(() => {}),
+    )
+
+    const { result } = await open()
+    act(() => result.current.setHandsFree(true))
 
     for (const spy of spies) expect(spy).not.toHaveBeenCalled()
   })
