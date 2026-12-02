@@ -9,10 +9,19 @@ import { readOpening, type OpeningMaterial } from '../shared/sourceHelpers'
 import { useSpeech } from '../voice/useSpeech'
 import { useVoiceAnswer, type VoiceAnswer } from '../voice/useVoiceAnswer'
 import { useVoiceSettings } from '../voice/useVoiceSettings'
-import { AnswerVoice, ListenButton, ReadAloudSwitch, SpeechNotice } from '../voice/VoiceControls'
+import {
+  AnswerVoice,
+  HandsFreeSwitch,
+  ListenButton,
+  ReadAloudSwitch,
+  SpeechNotice,
+} from '../voice/VoiceControls'
 
 /** The most the answer box takes (its maxLength). */
 const DRAFT_LIMIT = 4000
+
+/** Hands-free: how long after a question has been read the microphone opens. */
+const HANDS_FREE_PAUSE_MS = 300
 
 const SERIF = { fontFamily: '"Instrument Serif", "Iowan Old Style", Georgia, serif' }
 
@@ -39,11 +48,11 @@ export default function InterviewChat() {
   const bottomRef = useRef<HTMLDivElement>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
 
-  // Voice (Phase 8, task 8). Typing works the same with or without it: every control
-  // below is hidden until the server says voice is on.
+  // Voice (Phase 8, tasks 8 and 9). Typing works the same with or without it: every
+  // control below is hidden until the server says voice is on.
   const voice = useVoiceSettings()
   const speech = useSpeech({ provider: voice.ttsProvider })
-  const { speak, stop: stopSpeaking } = speech
+  const { speak, stop: stopSpeakingNow } = speech
   // Which question the voice is on, so only its button shows "stop".
   const [spokenIndex, setSpokenIndex] = useState<number | null>(null)
   // A new question has arrived and may be read aloud once the settings are known.
@@ -53,6 +62,32 @@ export default function InterviewChat() {
     draftRef.current = draft
   })
   const canListen = voice.enabled && speech.supported
+
+  // Hands-free: once a question has been read, the microphone opens by itself. Only the
+  // latest reading may do it, so every read, every stop and every click that takes the
+  // microphone or sends an answer moves the ticket on and cancels the one before.
+  const ticket = useRef(0)
+  const pauseTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  // What is true when reading ends, which can be much later than when it began.
+  const live = useRef<{
+    handsFree: boolean
+    blocked: boolean
+    failed: boolean
+    sending: boolean
+    complete: boolean
+    voiceIdle: boolean
+    hasDraft: boolean
+    lastIndex: number
+    start: () => Promise<void>
+  } | null>(null)
+
+  /** Stop the voice, and with it any microphone that was waiting for the voice to finish. */
+  const stopSpeaking = useCallback(() => {
+    ticket.current += 1
+    if (pauseTimer.current !== null) clearTimeout(pauseTimer.current)
+    pauseTimer.current = null
+    stopSpeakingNow()
+  }, [stopSpeakingNow])
 
   // Restore the conversation (also makes a page refresh safe).
   const load = useCallback(async () => {
@@ -90,6 +125,7 @@ export default function InterviewChat() {
     (index: number, text: string) => {
       if (!sessionId) return
       setSpokenIndex(index)
+      const mine = ++ticket.current
       void speak({
         text,
         key: `${sessionId}:${index}`,
@@ -99,10 +135,32 @@ export default function InterviewChat() {
           voice.ttsProvider === 'orpheus'
             ? async (signal) => (await candidateAPI.speakQuestion(sessionId, index, signal)).data
             : undefined,
+      }).then(() => {
+        // Reading is over, however it ended. After a short pause, hands-free opens the
+        // microphone, if nothing has changed: this is still the question being waited
+        // on, the voice was not stopped or replaced, and nobody has started to answer.
+        if (pauseTimer.current !== null) clearTimeout(pauseTimer.current)
+        pauseTimer.current = setTimeout(() => {
+          pauseTimer.current = null
+          const now = live.current
+          if (!now || mine !== ticket.current || index !== now.lastIndex) return
+          if (!now.handsFree || now.blocked || now.failed) return
+          if (now.sending || now.complete || !now.voiceIdle || now.hasDraft) return
+          void now.start()
+        }, HANDS_FREE_PAUSE_MS)
       })
     },
     [sessionId, speak, voice.ttsProvider],
   )
+
+  // Leaving the screen cancels a microphone that was waiting to open.
+  useEffect(() => {
+    return () => {
+      ticket.current += 1
+      if (pauseTimer.current !== null) clearTimeout(pauseTimer.current)
+      pauseTimer.current = null
+    }
+  }, [])
 
   // Read the question that has just arrived (or the one waiting after a reload), if the
   // candidate has switched reading aloud on. It waits for the settings; a browser that
@@ -129,6 +187,23 @@ export default function InterviewChat() {
     else stopSpeaking()
   }
 
+  /**
+   * Hands-free needs to know when the question has been heard, so switching it on also
+   * switches reading aloud on, reads the waiting question and then listens. Without a
+   * voice in this browser the microphone is not opened by itself; stopping on a pause
+   * still works when the candidate clicks it.
+   */
+  function changeHandsFree(on: boolean) {
+    voice.setHandsFree(on)
+    if (!on) {
+      stopSpeaking() // also cancels a microphone that was about to open
+      return
+    }
+    if (!canListen || meta?.complete) return
+    if (!voice.readAloud) voice.setReadAloud(true)
+    readLatest()
+  }
+
   /** The words from a recording join what is already in the answer box, to be edited. */
   const addSpokenText = useCallback((text: string) => {
     const current = draftRef.current
@@ -144,6 +219,7 @@ export default function InterviewChat() {
     sessionId,
     maxSeconds: voice.maxRecordingSeconds,
     enabled: voice.micAvailable,
+    handsFree: voice.handsFree,
     onText: addSpokenText,
   })
   const { cancel: cancelAnswerVoice, status: answerVoiceStatus } = answerVoice
@@ -155,6 +231,20 @@ export default function InterviewChat() {
       await answerVoice.start()
     },
   }
+  useEffect(() => {
+    const lastIndex = messages.length - 1
+    live.current = {
+      handsFree: voice.handsFree,
+      blocked: speech.blocked,
+      failed: speech.error !== null,
+      sending,
+      complete: meta?.complete ?? false,
+      voiceIdle: answerVoiceStatus === 'idle',
+      hasDraft: draft.trim() !== '',
+      lastIndex: messages[lastIndex]?.role === 'interviewer' ? lastIndex : -1,
+      start: microphone.start,
+    }
+  })
 
   async function handleSend() {
     const text = draft.trim()
@@ -164,6 +254,9 @@ export default function InterviewChat() {
     // would otherwise land in the next answer.
     stopSpeaking()
     if (answerVoiceStatus !== 'idle') cancelAnswerVoice()
+    // A message about the last recording ("we could not hear anything") is about that
+    // answer, not the next one.
+    answerVoice.clearError()
 
     setSending(true)
     setDraft('')
@@ -313,11 +406,14 @@ export default function InterviewChat() {
             </div>
           ) : (
             <div>
-              {canListen && (
+              {(canListen || voice.micAvailable) && (
                 <div className="flex items-center gap-4 mb-3">
-                  <SpeechNotice speech={speech} onPlay={readLatest} />
-                  <div className="ml-auto">
-                    <ReadAloudSwitch on={voice.readAloud} onChange={changeReadAloud} />
+                  {canListen && <SpeechNotice speech={speech} onPlay={readLatest} />}
+                  <div className="ml-auto flex items-center gap-4">
+                    {canListen && <ReadAloudSwitch on={voice.readAloud} onChange={changeReadAloud} />}
+                    {voice.micAvailable && (
+                      <HandsFreeSwitch on={voice.handsFree} onChange={changeHandsFree} />
+                    )}
                   </div>
                 </div>
               )}

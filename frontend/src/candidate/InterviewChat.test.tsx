@@ -13,7 +13,7 @@ import {
 } from '../services/api'
 import type { UseSpeechOptions } from '../voice/useSpeech'
 import type { UseVoiceAnswerOptions } from '../voice/useVoiceAnswer'
-import { READ_ALOUD_KEY } from '../voice/useVoiceSettings'
+import { HANDS_FREE_KEY, READ_ALOUD_KEY } from '../voice/useVoiceSettings'
 import InterviewChat from './InterviewChat'
 
 // ── Stand-ins for the two voice hooks that need a browser's voice and microphone ──
@@ -130,14 +130,23 @@ type Setup = {
   config?: VoiceConfig | 'fails'
   session?: Partial<InterviewSession>
   remembered?: boolean
+  /** Hands-free was switched on the last time. */
+  handsFree?: boolean
   /** The settings answer only when the test calls `releaseConfig()`: slower than the interview. */
   holdConfig?: boolean
 }
 
 let releaseConfig: () => void = () => {}
 
-async function open({ config = ON, session: change, remembered, holdConfig = false }: Setup = {}) {
+async function open({
+  config = ON,
+  session: change,
+  remembered,
+  handsFree,
+  holdConfig = false,
+}: Setup = {}) {
   if (remembered !== undefined) localStorage.setItem(READ_ALOUD_KEY, remembered ? '1' : '0')
+  if (handsFree !== undefined) localStorage.setItem(HANDS_FREE_KEY, handsFree ? '1' : '0')
   const settingsAreSlow = holdConfig
     ? new Promise<void>((resolve) => (releaseConfig = resolve))
     : Promise.resolve()
@@ -184,6 +193,7 @@ beforeEach(() => {
   av.status = 'idle'
   av.error = null
   for (const fn of [sp.speak, sp.stop, av.start, av.stop, av.cancel, av.clearError]) fn.mockClear()
+  sp.speak.mockImplementation(async () => {})
   vi.mocked(toast).mockClear()
   vi.mocked(toast.error).mockClear()
   localStorage.clear()
@@ -191,6 +201,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  vi.useRealTimers()
   vi.restoreAllMocks()
   localStorage.clear()
 })
@@ -791,5 +802,470 @@ describe('speaking an answer', () => {
 
     expect(screen.getByRole('alert').textContent).toContain('The microphone is blocked.')
     expect(box().disabled).toBe(false)
+  })
+})
+
+// ── Hands-free: the microphone opens by itself after each question ──────────────
+
+const handsFreeSwitch = () => screen.queryByRole('switch', { name: 'Hands-free answers' })
+
+/** From now on a question is "being read" until the test calls `finishReading()`. */
+let finishReading: () => void = () => {}
+function holdReading() {
+  sp.speak.mockImplementation(
+    () => new Promise<void>((resolve) => (finishReading = resolve)),
+  )
+}
+
+/**
+ * Real time passes: the screen waits 0.3 s after a question before it opens the
+ * microphone. Checks that something did not happen wait longer than that; checks that it
+ * did happen use waitFor.
+ */
+async function pause(ms: number) {
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, ms))
+  })
+}
+const NOT_YET = 120
+const LONG_ENOUGH = 450
+const started = (times = 1) => waitFor(() => expect(av.start).toHaveBeenCalledTimes(times))
+
+async function endReading() {
+  await act(async () => finishReading())
+}
+
+describe('hands-free: the switch', () => {
+  it('is shown with the microphone, off', async () => {
+    await open()
+
+    expect(handsFreeSwitch()).toBeTruthy()
+    expect(handsFreeSwitch()!.getAttribute('aria-checked')).toBe('false')
+    expect(av.options?.handsFree).toBe(false)
+  })
+
+  it.each([
+    ['the settings cannot be loaded', { config: 'fails' as const }],
+    ['the server switched voice off', { config: { ...ON, enabled: false } }],
+    ['speech to text is off (0 s)', { config: { ...ON, max_recording_seconds: 0 } }],
+  ])('is hidden when %s', async (_name, setup) => {
+    await open(setup)
+
+    expect(handsFreeSwitch()).toBeNull()
+  })
+
+  it('is shown, without reading aloud, when this browser cannot speak', async () => {
+    sp.supported = false
+
+    await open()
+
+    expect(handsFreeSwitch()).toBeTruthy()
+    expect(switchControl()).toBeNull()
+  })
+
+  it('shows no reading-aloud notice when this browser cannot speak', async () => {
+    sp.supported = false
+    sp.error = 'unsupported'
+
+    await open()
+
+    expect(handsFreeSwitch()).toBeTruthy()
+    expect(screen.queryByText(/cannot read aloud/)).toBeNull()
+  })
+
+  it('is not shown once the interview is complete', async () => {
+    await open({
+      session: { session_complete: true, messages: [interviewer(QUESTION_1), candidate('A'), interviewer('Thanks.')] },
+    })
+
+    expect(handsFreeSwitch()).toBeNull()
+  })
+
+  it('is on when it was left on, and tells the recorder', async () => {
+    await open({ handsFree: true })
+
+    expect(handsFreeSwitch()!.getAttribute('aria-checked')).toBe('true')
+    expect(av.options?.handsFree).toBe(true)
+  })
+
+  it('is not on when it was left on but there is no microphone any more', async () => {
+    await open({ handsFree: true, config: { ...ON, max_recording_seconds: 0 } })
+
+    expect(av.options?.handsFree).toBe(false)
+  })
+
+  it('switches on and off, remembers it, and tells the recorder', async () => {
+    await open()
+
+    fireEvent.click(handsFreeSwitch()!)
+    expect(handsFreeSwitch()!.getAttribute('aria-checked')).toBe('true')
+    expect(localStorage.getItem(HANDS_FREE_KEY)).toBe('1')
+    expect(av.options?.handsFree).toBe(true)
+
+    fireEvent.click(handsFreeSwitch()!)
+    expect(handsFreeSwitch()!.getAttribute('aria-checked')).toBe('false')
+    expect(localStorage.getItem(HANDS_FREE_KEY)).toBe('0')
+    expect(av.options?.handsFree).toBe(false)
+  })
+})
+
+describe('hands-free: switching it on', () => {
+  it('switches reading aloud on, reads the waiting question, and then opens the microphone', async () => {
+    holdReading()
+    await open()
+
+    fireEvent.click(handsFreeSwitch()!)
+
+    expect(switchControl()!.getAttribute('aria-checked')).toBe('true')
+    expect(localStorage.getItem(READ_ALOUD_KEY)).toBe('1')
+    expect(sp.speak).toHaveBeenCalledTimes(1)
+    expect(sp.speak).toHaveBeenCalledWith(expect.objectContaining({ text: QUESTION_1, key: `${SESSION}:0` }))
+
+    await pause(LONG_ENOUGH) // the question is still being read
+    expect(av.start).not.toHaveBeenCalled()
+
+    await endReading()
+    await pause(NOT_YET)
+    expect(av.start).not.toHaveBeenCalled()
+    await started()
+  })
+
+  it('reads the question once more when reading aloud was already on, and then opens the microphone', async () => {
+    await open({ remembered: true })
+    expect(sp.speak).toHaveBeenCalledTimes(1) // read when the interview opened
+
+    fireEvent.click(handsFreeSwitch()!)
+    await started()
+
+    expect(sp.speak).toHaveBeenCalledTimes(2)
+  })
+
+  it('does not open the microphone by itself when this browser cannot speak', async () => {
+    sp.supported = false
+    await open()
+
+    fireEvent.click(handsFreeSwitch()!)
+    await pause(LONG_ENOUGH)
+
+    expect(sp.speak).not.toHaveBeenCalled()
+    expect(av.start).not.toHaveBeenCalled()
+    expect(av.options?.handsFree).toBe(true) // stopping on a pause still works by hand
+  })
+
+  it('does not open the microphone for the closing words of a finished interview', async () => {
+    await open()
+    fireEvent.click(handsFreeSwitch()!)
+    await started()
+    av.start.mockClear()
+
+    // the interview is over after the next answer
+    vi.spyOn(candidateAPI, 'respondToInterview').mockResolvedValue(
+      reply({ question: 'Thanks, that is all.', session_complete: true, question_number: 6 }),
+    )
+    type('Answer')
+    fireEvent.click(send())
+    await screen.findByText('Thanks, that is all.')
+    await pause(LONG_ENOUGH)
+
+    expect(sp.speak).toHaveBeenLastCalledWith(expect.objectContaining({ text: 'Thanks, that is all.' }))
+    expect(av.start).not.toHaveBeenCalled()
+  })
+})
+
+describe('hands-free: switching it off', () => {
+  it('stops the voice', async () => {
+    await open({ handsFree: true })
+
+    fireEvent.click(handsFreeSwitch()!)
+
+    expect(sp.stop).toHaveBeenCalledTimes(1)
+  })
+
+  it('cancels a microphone that was waiting for the voice to finish', async () => {
+    holdReading()
+    await open({ handsFree: true, remembered: true })
+
+    fireEvent.click(handsFreeSwitch()!) // off
+    await endReading()
+    await pause(LONG_ENOUGH)
+
+    expect(av.start).not.toHaveBeenCalled()
+  })
+
+  it('does not read or listen when switched off with reading aloud on', async () => {
+    await open({ handsFree: true, remembered: true })
+    sp.speak.mockClear()
+    av.start.mockClear()
+
+    fireEvent.click(handsFreeSwitch()!)
+    await pause(LONG_ENOUGH)
+
+    expect(sp.speak).not.toHaveBeenCalled()
+    expect(av.start).not.toHaveBeenCalled()
+  })
+})
+
+describe('hands-free: after each question', () => {
+  it('opens the microphone once the next question has been read, and not before', async () => {
+    vi.spyOn(candidateAPI, 'respondToInterview').mockResolvedValue(reply())
+    await open({ handsFree: true, remembered: true })
+    await started() // for the first question
+    av.start.mockClear()
+    holdReading()
+
+    type('My answer')
+    fireEvent.click(send())
+    expect(await screen.findByText(QUESTION_2)).toBeTruthy()
+
+    await waitFor(() =>
+      expect(sp.speak).toHaveBeenLastCalledWith(
+        expect.objectContaining({ text: QUESTION_2, key: `${SESSION}:2` }),
+      ),
+    )
+    await pause(LONG_ENOUGH * 2)
+    expect(av.start).not.toHaveBeenCalled()
+
+    await endReading()
+    await started()
+  })
+
+  it('reads the question that was waiting when the screen opened, and then listens', async () => {
+    await open({ handsFree: true, remembered: true })
+
+    await started()
+
+    expect(sp.speak).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not listen when hands-free is off', async () => {
+    await open({ handsFree: false, remembered: true })
+
+    await pause(LONG_ENOUGH)
+
+    expect(sp.speak).toHaveBeenCalledTimes(1)
+    expect(av.start).not.toHaveBeenCalled()
+  })
+
+  it('does not listen when reading aloud is off: the candidate has to click', async () => {
+    await open({ handsFree: true, remembered: false })
+
+    await pause(LONG_ENOUGH)
+
+    expect(sp.speak).not.toHaveBeenCalled()
+    expect(av.start).not.toHaveBeenCalled()
+  })
+
+  it('does not listen when the browser refused to speak without a click', async () => {
+    sp.blocked = true
+    await open({ handsFree: true, remembered: true })
+
+    await pause(LONG_ENOUGH)
+
+    expect(av.start).not.toHaveBeenCalled()
+  })
+
+  it('does not listen when nothing could read the question', async () => {
+    sp.error = 'speech_failed'
+    await open({ handsFree: true, remembered: true })
+
+    await pause(LONG_ENOUGH)
+
+    expect(av.start).not.toHaveBeenCalled()
+  })
+
+  it.each(['recording', 'transcribing'] as const)(
+    'does not listen when the candidate is already %s',
+    async (status) => {
+      av.status = status
+      await open({ handsFree: true, remembered: true })
+
+      await pause(LONG_ENOUGH)
+
+      expect(sp.speak).toHaveBeenCalledTimes(1)
+      expect(av.start).not.toHaveBeenCalled()
+    },
+  )
+
+  it('does not listen when the candidate has started to type', async () => {
+    holdReading()
+    await open({ handsFree: true, remembered: true })
+
+    type('I would start by')
+    await endReading()
+    await pause(LONG_ENOUGH)
+
+    expect(av.start).not.toHaveBeenCalled()
+  })
+
+  it('does not listen when the candidate stopped the voice', async () => {
+    holdReading()
+    sp.status = 'speaking'
+    await open({ handsFree: true, remembered: true })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Stop reading' }))
+    await endReading()
+    await pause(LONG_ENOUGH)
+
+    expect(av.start).not.toHaveBeenCalled()
+  })
+
+  it('does not listen when the candidate switched reading aloud off', async () => {
+    holdReading()
+    await open({ handsFree: true, remembered: true })
+
+    fireEvent.click(switchControl()!)
+    await endReading()
+    await pause(LONG_ENOUGH)
+
+    expect(av.start).not.toHaveBeenCalled()
+  })
+
+  it('opens the microphone once, not twice, when the candidate clicks it while the question is read', async () => {
+    holdReading()
+    await open({ handsFree: true, remembered: true })
+
+    fireEvent.click(mic()!)
+    expect(av.start).toHaveBeenCalledTimes(1)
+    await endReading()
+    await pause(LONG_ENOUGH)
+
+    expect(av.start).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not listen while the same question is read again, only when the second reading ends', async () => {
+    // A new reading ends the one before it, as the real voice does.
+    const reading: { end: (() => void) | null } = { end: null }
+    sp.speak.mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          reading.end?.()
+          reading.end = resolve
+        }),
+    )
+    await open({ handsFree: true, remembered: true })
+
+    fireEvent.click(listenButtons()[0]!)
+    await pause(LONG_ENOUGH) // the first reading has ended; the second has not
+    expect(sp.speak).toHaveBeenCalledTimes(2)
+    expect(av.start).not.toHaveBeenCalled()
+
+    await act(async () => reading.end?.())
+    await started()
+  })
+
+  it('does not listen for the question that was being read when an answer was sent', async () => {
+    vi.spyOn(candidateAPI, 'respondToInterview').mockResolvedValue(reply())
+    holdReading()
+    await open({ handsFree: true, remembered: true })
+    const firstQuestionEnds = finishReading
+
+    type('A quick answer')
+    fireEvent.click(send())
+    expect(await screen.findByText(QUESTION_2)).toBeTruthy()
+    await pause(0)
+    await act(async () => firstQuestionEnds())
+    await pause(LONG_ENOUGH)
+
+    expect(av.start).not.toHaveBeenCalled()
+  })
+
+  it('does not listen when an older question is read again, only for the one waiting', async () => {
+    await open({
+      handsFree: true,
+      remembered: true,
+      session: {
+        messages: [interviewer(QUESTION_1), candidate('Answer one'), interviewer(QUESTION_2)],
+        question_number: 2,
+      },
+    })
+    await started() // the waiting question
+    av.start.mockClear()
+
+    fireEvent.click(listenButtons()[0]!)
+    await pause(LONG_ENOUGH)
+    expect(av.start).not.toHaveBeenCalled()
+
+    fireEvent.click(listenButtons()[1]!)
+    await started()
+  })
+
+  it('does nothing when the screen is left while waiting to listen', async () => {
+    holdReading()
+    const view = await open({ handsFree: true, remembered: true })
+
+    await endReading()
+    view.unmount()
+    await pause(LONG_ENOUGH)
+
+    expect(av.start).not.toHaveBeenCalled()
+  })
+
+  it('does nothing when the screen is left while the question is still being read', async () => {
+    holdReading()
+    const view = await open({ handsFree: true, remembered: true })
+
+    view.unmount()
+    await endReading() // the voice ends after the screen has gone
+    await pause(LONG_ENOUGH)
+
+    expect(av.start).not.toHaveBeenCalled()
+  })
+
+  it('listens only after a pause, not at the very moment the reading ends', async () => {
+    holdReading()
+    await open({ handsFree: true, remembered: true })
+
+    await endReading()
+    expect(av.start).not.toHaveBeenCalled()
+    await pause(NOT_YET)
+    expect(av.start).not.toHaveBeenCalled()
+    await started()
+  })
+
+  it('takes the microphone the same way a click does, with the voice stopped first', async () => {
+    await open({ remembered: true })
+    sp.stop.mockClear()
+
+    fireEvent.click(handsFreeSwitch()!)
+    await started()
+
+    expect(sp.stop).toHaveBeenCalled()
+  })
+})
+
+describe('sending an answer clears the last voice message', () => {
+  it('clears it when an answer is sent', async () => {
+    vi.spyOn(candidateAPI, 'respondToInterview').mockResolvedValue(reply())
+    av.error = 'We could not hear anything. Please try again, or type your answer.'
+    await open()
+
+    type('I typed it instead.')
+    fireEvent.click(send())
+    await screen.findByText(QUESTION_2)
+
+    expect(av.clearError).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not clear it when nothing is sent', async () => {
+    await open()
+
+    type('   ')
+    fireEvent.keyDown(box(), { key: 'Enter' })
+
+    expect(av.clearError).not.toHaveBeenCalled()
+  })
+
+  it('clears it before the answer has been accepted', async () => {
+    let accept: (response: AxiosResponse<InterviewRespondResponse>) => void = () => {}
+    vi.spyOn(candidateAPI, 'respondToInterview').mockImplementation(
+      () => new Promise((resolve) => (accept = resolve)),
+    )
+    await open()
+
+    type('My answer')
+    fireEvent.click(send())
+
+    expect(av.clearError).toHaveBeenCalledTimes(1)
+    await act(async () => accept(reply()))
   })
 })
