@@ -69,6 +69,12 @@ export interface VoiceRecorder {
   status: RecorderStatus
   /** Whole seconds recorded so far; 0 when not recording. */
   elapsedSeconds: number
+  /**
+   * The live microphone while `status` is `recording`, otherwise null. For measuring
+   * the sound (volume meter, voice-activity detection). Read only: the recorder stops
+   * its tracks itself, so do not stop them.
+   */
+  stream: MediaStream | null
   /** The longest answer, in seconds. */
   maxSeconds: number
   /** Why the last attempt did not give a recording. Cleared by the next start(). */
@@ -146,6 +152,7 @@ export function useVoiceRecorder(options: UseVoiceRecorderOptions = {}): VoiceRe
   const [status, setStatus] = useState<RecorderStatus>('idle')
   const [elapsedSeconds, setElapsedSeconds] = useState(0)
   const [error, setError] = useState<RecorderErrorCode | null>(null)
+  const [liveStream, setLiveStream] = useState<MediaStream | null>(null)
 
   // The latest options, read by callbacks that outlive a render.
   const latest = useRef({ maxSeconds, minSeconds, onRecording: options.onRecording })
@@ -170,6 +177,7 @@ export function useVoiceRecorder(options: UseVoiceRecorderOptions = {}): VoiceRe
     }
     setStatus('idle')
     setElapsedSeconds(0)
+    setLiveStream(null)
     setError(nextError)
   }, [])
 
@@ -191,6 +199,7 @@ export function useVoiceRecorder(options: UseVoiceRecorderOptions = {}): VoiceRe
     release(session)
     setStatus('idle')
     setElapsedSeconds(0)
+    setLiveStream(null)
 
     if (durationSeconds < min) setError('too_short')
     else if (blob.size === 0) setError('recorder_failed')
@@ -228,7 +237,10 @@ export function useVoiceRecorder(options: UseVoiceRecorderOptions = {}): VoiceRe
 
     let stream: MediaStream
     try {
-      stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+      // Asked for, not demanded: a browser that cannot do either still gives a microphone.
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: true },
+      })
     } catch (err) {
       if (attempt === attemptRef.current) reset(micErrorCode(err))
       return
@@ -296,6 +308,7 @@ export function useVoiceRecorder(options: UseVoiceRecorderOptions = {}): VoiceRe
       )
     }, TICK_MS)
     session.limiter = setTimeout(stop, autoStopDelayMs(latest.current.maxSeconds))
+    setLiveStream(stream)
     setStatus('recording')
   }, [finish, reset, stop])
 
@@ -313,5 +326,16 @@ export function useVoiceRecorder(options: UseVoiceRecorderOptions = {}): VoiceRe
     }
   }, [])
 
-  return { supported, status, elapsedSeconds, maxSeconds, error, start, stop, cancel, clearError }
+  return {
+    supported,
+    status,
+    elapsedSeconds,
+    stream: liveStream,
+    maxSeconds,
+    error,
+    start,
+    stop,
+    cancel,
+    clearError,
+  }
 }
