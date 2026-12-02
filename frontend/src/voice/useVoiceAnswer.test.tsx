@@ -5,6 +5,7 @@ import { AxiosError, CanceledError, type AxiosResponse } from 'axios'
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest'
 import { candidateAPI, type TranscribeResponse, type TranscribeUpload } from '../services/api'
 import type { RecorderErrorCode } from './recorderSupport'
+import type { AudioLevel, UseAudioLevelOptions } from './useAudioLevel'
 import { useVoiceAnswer, type UseVoiceAnswerOptions } from './useVoiceAnswer'
 import type { UseVoiceRecorderOptions, VoiceRecording } from './useVoiceRecorder'
 
@@ -17,6 +18,7 @@ const rec = vi.hoisted(() => ({
   status: 'idle' as 'idle' | 'requesting' | 'recording',
   elapsedSeconds: 0,
   error: null as RecorderErrorCode | null,
+  stream: null as MediaStream | null,
   start: vi.fn(async () => {}),
   stop: vi.fn(),
   cancel: vi.fn(),
@@ -30,6 +32,7 @@ vi.mock('./useVoiceRecorder', () => ({
       supported: rec.supported,
       status: rec.status,
       elapsedSeconds: rec.elapsedSeconds,
+      stream: rec.stream,
       maxSeconds: options.maxSeconds ?? 120,
       error: rec.error,
       start: rec.start,
@@ -37,6 +40,32 @@ vi.mock('./useVoiceRecorder', () => ({
       cancel: rec.cancel,
       clearError: rec.clearError,
     }
+  },
+}))
+
+// ── A stand-in for useAudioLevel: each case says what the sound is doing ──────────
+// (the real one is tried with this hook in useVoiceAnswer.recorder.test.tsx)
+
+const QUIET: AudioLevel = {
+  available: true,
+  phase: 'idle',
+  meter: 0,
+  speaking: false,
+  heardSpeech: false,
+  outcome: null,
+}
+
+const al = vi.hoisted(() => ({
+  stream: undefined as MediaStream | null | undefined,
+  options: undefined as UseAudioLevelOptions | undefined,
+  level: undefined as AudioLevel | undefined,
+}))
+
+vi.mock('./useAudioLevel', () => ({
+  useAudioLevel: (stream: MediaStream | null, options: UseAudioLevelOptions) => {
+    al.stream = stream
+    al.options = options
+    return al.level
   },
 }))
 
@@ -119,6 +148,10 @@ beforeEach(() => {
   rec.status = 'idle'
   rec.elapsedSeconds = 0
   rec.error = null
+  rec.stream = null
+  al.stream = undefined
+  al.options = undefined
+  al.level = { ...QUIET }
   for (const fn of [rec.start, rec.stop, rec.cancel, rec.clearError]) fn.mockClear()
   holdTheServer()
   localStorage.clear()
@@ -690,5 +723,162 @@ describe('privacy', () => {
 
     for (const spy of spies) expect(spy).not.toHaveBeenCalled()
     expect(localStorage.length).toBe(0)
+  })
+})
+
+// ── The sound, and hands-free mode ────────────────────────────────────────────
+
+describe('the sound of the recording', () => {
+  const mic = {} as MediaStream
+
+  it('measures the microphone the recorder is using', () => {
+    rec.stream = mic
+    setup()
+    expect(al.stream).toBe(mic)
+  })
+
+  it('measures nothing when the recorder has no microphone', () => {
+    setup()
+    expect(al.stream).toBeNull()
+  })
+
+  it('passes the detector settings on, and none when there are none', () => {
+    setup({ detector: { silenceMs: 500 } })
+    expect(al.options!.detector).toEqual({ silenceMs: 500 })
+    setup()
+    expect(al.options!.detector).toBeUndefined()
+  })
+
+  it('shows what was measured', () => {
+    al.level = { ...QUIET, phase: 'speaking', speaking: true, heardSpeech: true, meter: 0.7 }
+    const { result } = setup()
+    expect(result.current.level).toBe(al.level)
+  })
+})
+
+describe('autoStop: will a pause end the recording?', () => {
+  it.each([
+    [true, 'recording', true, true],
+    [false, 'recording', true, false],
+    [true, 'idle', true, false],
+    [true, 'requesting', true, false],
+    [true, 'recording', false, false],
+    [false, 'recording', false, false],
+  ] as const)(
+    'with hands-free %s, the recorder %s and measuring possible %s it is %s',
+    (handsFree, status, available, expected) => {
+      rec.status = status
+      al.level = { ...QUIET, available }
+      const { result } = setup({ handsFree })
+      expect(result.current.autoStop).toBe(expected)
+    },
+  )
+
+  it('is false while the words are being fetched', async () => {
+    const { result } = setup({ handsFree: true })
+    await deliver()
+    expect(result.current.status).toBe('transcribing')
+    expect(result.current.autoStop).toBe(false)
+  })
+
+  it('is off unless hands-free is asked for', () => {
+    rec.status = 'recording'
+    const { result } = setup()
+    expect(result.current.autoStop).toBe(false)
+  })
+})
+
+describe('hands-free: a pause ends the answer', () => {
+  it('stops the recording when the candidate has paused', () => {
+    setup({ handsFree: true })
+    act(() => al.options!.onFinished!('silence'))
+    expect(rec.stop).toHaveBeenCalledTimes(1)
+    expect(rec.cancel).not.toHaveBeenCalled()
+  })
+
+  it('shows no error for a pause, and sends nothing itself (the recorder delivers the recording)', () => {
+    const { result } = setup({ handsFree: true })
+    act(() => al.options!.onFinished!('silence'))
+    expect(result.current.error).toBeNull()
+    expect(transcribeAnswer).not.toHaveBeenCalled()
+  })
+
+  it('does nothing about a pause when it is not hands-free', () => {
+    const { result } = setup()
+    act(() => al.options!.onFinished!('silence'))
+    expect(rec.stop).not.toHaveBeenCalled()
+    expect(rec.cancel).not.toHaveBeenCalled()
+    expect(result.current.error).toBeNull()
+  })
+})
+
+describe('hands-free: nobody speaks', () => {
+  it('throws the recording away, says so, and sends nothing', () => {
+    const { result, onText } = setup({ handsFree: true })
+    act(() => al.options!.onFinished!('no_speech'))
+
+    expect(rec.cancel).toHaveBeenCalledTimes(1)
+    expect(rec.stop).not.toHaveBeenCalled()
+    expect(result.current.error).toMatch(/did not hear anything/)
+    expect(result.current.error).toMatch(/nothing was sent/)
+    expect(result.current.error).toMatch(/Click the microphone to try again, or type your answer/)
+    expect(transcribeAnswer).not.toHaveBeenCalled()
+    expect(onText).not.toHaveBeenCalled()
+  })
+
+  it('does not open the microphone again by itself', () => {
+    setup({ handsFree: true })
+    act(() => al.options!.onFinished!('no_speech'))
+    expect(rec.start).not.toHaveBeenCalled()
+  })
+
+  it('does nothing about it when it is not hands-free: the candidate may be thinking', () => {
+    const { result } = setup()
+    act(() => al.options!.onFinished!('no_speech'))
+    expect(rec.cancel).not.toHaveBeenCalled()
+    expect(rec.stop).not.toHaveBeenCalled()
+    expect(result.current.error).toBeNull()
+  })
+
+  it('goes away when the candidate starts again', async () => {
+    const { result } = setup({ handsFree: true })
+    act(() => al.options!.onFinished!('no_speech'))
+    expect(result.current.error).not.toBeNull()
+    await act(async () => result.current.start())
+    expect(result.current.error).toBeNull()
+  })
+
+  it('goes away when it is dismissed', () => {
+    const { result } = setup({ handsFree: true })
+    act(() => al.options!.onFinished!('no_speech'))
+    act(() => result.current.clearError())
+    expect(result.current.error).toBeNull()
+  })
+
+  it('goes away on cancel()', () => {
+    const { result } = setup({ handsFree: true })
+    act(() => al.options!.onFinished!('no_speech'))
+    act(() => result.current.cancel())
+    expect(result.current.error).toBeNull()
+  })
+})
+
+describe('hands-free can be switched on or off during a recording', () => {
+  it('uses the setting at the moment the pause is found, not at the start', () => {
+    const hook = setup()
+    const onFinished = al.options!.onFinished!
+    hook.rerender({ sessionId: SESSION, maxSeconds: 120, onText: hook.onText, handsFree: true })
+    act(() => onFinished('silence'))
+    expect(rec.stop).toHaveBeenCalledTimes(1)
+  })
+
+  it('and stops acting once it is switched off', () => {
+    const hook = setup({ handsFree: true })
+    const onFinished = al.options!.onFinished!
+    hook.rerender({ sessionId: SESSION, maxSeconds: 120, onText: hook.onText, handsFree: false })
+    act(() => onFinished('silence'))
+    act(() => onFinished('no_speech'))
+    expect(rec.stop).not.toHaveBeenCalled()
+    expect(rec.cancel).not.toHaveBeenCalled()
   })
 })

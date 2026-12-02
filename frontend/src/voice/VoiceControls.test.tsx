@@ -12,6 +12,8 @@ function answer(change: Partial<VoiceAnswer> = {}): VoiceAnswer {
     status: 'idle',
     elapsedSeconds: 0,
     maxSeconds: 120,
+    level: { available: true, phase: 'idle', meter: 0, speaking: false, heardSpeech: false, outcome: null },
+    autoStop: false,
     error: null,
     remaining: null,
     start: vi.fn(async () => {}),
