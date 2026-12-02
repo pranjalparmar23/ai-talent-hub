@@ -180,7 +180,9 @@ describe('start', () => {
     await startRecording(hook)
 
     expect(getUserMedia).toHaveBeenCalledTimes(1)
-    expect(getUserMedia).toHaveBeenCalledWith({ audio: true })
+    expect(getUserMedia).toHaveBeenCalledWith({
+      audio: { echoCancellation: true, noiseSuppression: true },
+    })
     expect(hook.result.current.status).toBe('recording')
     expect(recorder().state).toBe('recording')
   })
@@ -574,9 +576,22 @@ describe('stop', () => {
     await wait(2000)
     await stopRecording(hook)
 
+    // `stream` is the live microphone (null once recording ends), not recorded audio
     expect(Object.keys(hook.result.current).sort()).toEqual(
-      ['cancel', 'clearError', 'elapsedSeconds', 'error', 'maxSeconds', 'start', 'status', 'stop', 'supported'].sort(),
+      [
+        'cancel',
+        'clearError',
+        'elapsedSeconds',
+        'error',
+        'maxSeconds',
+        'start',
+        'status',
+        'stop',
+        'stream',
+        'supported',
+      ].sort(),
     )
+    expect(hook.result.current.stream).toBeNull()
   })
 
   it('gives up, and releases the microphone, when the recorder never finishes', async () => {
@@ -939,6 +954,133 @@ describe('privacy', () => {
   it('asks for audio only, never for video', async () => {
     const hook = setup()
     await startRecording(hook)
-    expect(getUserMedia.mock.calls[0]![0]).toEqual({ audio: true })
+    expect(getUserMedia.mock.calls[0]![0]).toEqual({
+      audio: { echoCancellation: true, noiseSuppression: true },
+    })
+    expect(getUserMedia.mock.calls[0]![0]).not.toHaveProperty('video')
+  })
+
+  it('asks for echo cancellation and noise suppression without insisting on them', async () => {
+    const hook = setup()
+    await startRecording(hook)
+    const audio = (getUserMedia.mock.calls[0]![0] as MediaStreamConstraints).audio as Record<string, unknown>
+    expect(audio.echoCancellation).toBe(true)
+    expect(audio.noiseSuppression).toBe(true)
+    // a plain `true` is a wish; `{ exact: true }` would fail on a browser that cannot do it
+    expect(JSON.stringify(audio)).not.toContain('exact')
+  })
+})
+
+describe('the live stream, for measuring the sound', () => {
+  it('is null before anything starts', () => {
+    const hook = setup()
+    expect(hook.result.current.stream).toBeNull()
+  })
+
+  it('is null while the candidate is still deciding about the microphone', async () => {
+    let allow: (value: FakeStream) => void = () => {}
+    getUserMedia.mockImplementation(() => new Promise((resolve) => (allow = resolve)))
+    const hook = setup()
+    await act(async () => {
+      void hook.result.current.start()
+    })
+    expect(hook.result.current.status).toBe('requesting')
+    expect(hook.result.current.stream).toBeNull()
+    await act(async () => allow(stream))
+    expect(hook.result.current.stream).toBe(stream)
+  })
+
+  it('is the microphone while recording', async () => {
+    const hook = setup()
+    await startRecording(hook)
+    expect(hook.result.current.status).toBe('recording')
+    expect(hook.result.current.stream).toBe(stream)
+  })
+
+  it('does not stop the microphone by being read', async () => {
+    const hook = setup()
+    await startRecording(hook)
+    expect(stream.tracks[0]!.stop).not.toHaveBeenCalled()
+  })
+
+  it('stays available until the recorder has finished after stop()', async () => {
+    FakeRecorder.flushDelayMs = 500
+    const hook = setup()
+    await startRecording(hook)
+    await wait(1000)
+    await act(async () => hook.result.current.stop())
+    expect(hook.result.current.stream).toBe(stream)
+    await wait(500)
+    expect(hook.result.current.stream).toBeNull()
+    expect(hook.onRecording).toHaveBeenCalledTimes(1)
+  })
+
+  it('is null again once the recording has been delivered', async () => {
+    const hook = setup()
+    await startRecording(hook)
+    await wait(1000)
+    await stopRecording(hook)
+    expect(hook.result.current.status).toBe('idle')
+    expect(hook.result.current.stream).toBeNull()
+  })
+
+  it('is null after cancel()', async () => {
+    const hook = setup()
+    await startRecording(hook)
+    await act(async () => hook.result.current.cancel())
+    expect(hook.result.current.stream).toBeNull()
+  })
+
+  it('is null after a recording that was too short to keep', async () => {
+    const hook = setup()
+    await startRecording(hook)
+    await stopRecording(hook)
+    expect(hook.result.current.error).toBe('too_short')
+    expect(hook.result.current.stream).toBeNull()
+  })
+
+  it('is null after the maximum length has stopped the recording', async () => {
+    const hook = setup({ maxSeconds: 2 })
+    await startRecording(hook)
+    await wait(2500)
+    expect(hook.onRecording).toHaveBeenCalledTimes(1)
+    expect(hook.result.current.stream).toBeNull()
+  })
+
+  it('is null when the microphone is unplugged', async () => {
+    const hook = setup()
+    await startRecording(hook)
+    await act(async () => stream.tracks[0]!.onended?.())
+    expect(hook.result.current.error).toBe('recorder_failed')
+    expect(hook.result.current.stream).toBeNull()
+  })
+
+  it('is null when the recorder cannot start', async () => {
+    FakeRecorder.throwOnStart = true
+    const hook = setup()
+    await startRecording(hook)
+    expect(hook.result.current.error).toBe('recorder_failed')
+    expect(hook.result.current.stream).toBeNull()
+  })
+
+  it('is null when the format cannot be sent to the server', async () => {
+    FakeRecorder.defaultType = 'audio/x-unknown'
+    FakeRecorder.supported = ['audio/x-unknown']
+    const hook = setup()
+    await startRecording(hook)
+    expect(hook.result.current.error).toBe('unsupported')
+    expect(hook.result.current.stream).toBeNull()
+  })
+
+  it('is the new microphone for a second recording', async () => {
+    const hook = setup()
+    await startRecording(hook)
+    await wait(1000)
+    await stopRecording(hook)
+    const second = new FakeStream()
+    getUserMedia.mockImplementationOnce(async () => second)
+    await startRecording(hook)
+    expect(hook.result.current.stream).toBe(second)
+    expect(hook.result.current.stream).not.toBe(stream)
   })
 })

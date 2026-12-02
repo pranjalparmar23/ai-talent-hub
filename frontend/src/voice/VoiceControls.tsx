@@ -1,21 +1,23 @@
 /**
- * The voice controls of the interview screen (Phase 8, task 8). They only show state and
+ * The voice controls of the interview screen (Phase 8, tasks 8 and 9). They only show state and
  * report clicks: the hooks (useVoiceAnswer, useSpeech, useVoiceSettings) hold the logic,
  * and InterviewChat decides where each control goes and what a click does.
  *
- * - AnswerVoice: the microphone for the answer box (record, stop, cancel, status, errors).
+ * - AnswerVoice: the microphone for the answer box (record, stop, cancel, status, errors),
+ *   with a volume meter while recording.
  * - ReadAloudSwitch: "Read questions aloud" on or off.
+ * - HandsFreeSwitch: "Hands-free answers" on or off.
  * - ListenButton: reads one question again, or stops it.
  * - SpeechNotice: the line about reading aloud, with a Play button when the browser needs a click.
  *
  * Typing is never blocked by any of them. See docs/architecture/voice.md ("Voice controls").
  */
 
-import { Loader2, Mic, Play, Square, Volume2, VolumeX, X } from 'lucide-react'
-import { formatClock } from './recorderSupport'
+import { Loader2, Mic, MicOff, Play, Square, Volume2, VolumeX, X } from 'lucide-react'
+import type { AudioLevel } from './useAudioLevel'
 import type { Speech, SpeechStatus } from './useSpeech'
 import type { VoiceAnswer } from './useVoiceAnswer'
-import { speechNotice } from './voiceMessages'
+import { recordingAnnouncement, recordingHint, speechNotice } from './voiceMessages'
 
 const MUTED = 'text-[#8996AD]'
 const ROUND_BUTTON =
@@ -32,6 +34,34 @@ const LOW_REMAINING = 3
 
 // ── The microphone ────────────────────────────────────────────────────────────
 
+/**
+ * How loud the candidate is, as a bar. Green while they are speaking, grey otherwise, so
+ * that "the microphone hears me" can be seen. It does not animate for people who ask
+ * their system for less motion.
+ */
+function VolumeMeter({ level }: { level: AudioLevel }) {
+  const meter = Number.isFinite(level.meter) ? Math.min(1, Math.max(0, level.meter)) : 0
+  const percent = Math.round(meter * 100)
+  return (
+    <div
+      role="meter"
+      aria-label="Microphone volume"
+      aria-valuemin={0}
+      aria-valuemax={100}
+      aria-valuenow={percent}
+      data-speaking={level.speaking}
+      className="h-2 w-16 shrink-0 overflow-hidden rounded bg-white/[0.08]"
+    >
+      <div
+        className={`h-full transition-[width] duration-100 motion-reduce:transition-none ${
+          level.speaking ? 'bg-[#7CFFC4]' : 'bg-[#8996AD]'
+        }`}
+        style={{ width: `${percent}%` }}
+      />
+    </div>
+  )
+}
+
 export interface AnswerVoiceProps {
   voice: VoiceAnswer
   /** True while an answer is being sent: a new recording cannot start. */
@@ -39,19 +69,18 @@ export interface AnswerVoiceProps {
 }
 
 export function AnswerVoice({ voice, disabled = false }: AnswerVoiceProps) {
-  const { status, error, remaining } = voice
+  const { status, error, remaining, level, autoStop } = voice
   const busy = status !== 'idle'
   const low = remaining !== null && remaining.requests <= LOW_REMAINING
 
   let hint: string | null = null
   if (status === 'requesting') hint = 'Allow the microphone in your browser…'
-  else if (status === 'recording') {
-    hint = `Recording ${formatClock(voice.elapsedSeconds)} / ${formatClock(voice.maxSeconds)}. Click to stop.`
-  } else if (status === 'transcribing') hint = 'Turning your answer into text…'
+  else if (status === 'recording') hint = recordingHint(voice)
+  else if (status === 'transcribing') hint = 'Turning your answer into text…'
 
   const announcement =
     status === 'recording'
-      ? 'Recording started.'
+      ? recordingAnnouncement(autoStop)
       : status === 'transcribing'
         ? 'Turning your answer into text.'
         : ''
@@ -87,6 +116,8 @@ export function AnswerVoice({ voice, disabled = false }: AnswerVoiceProps) {
             {busy ? <Loader2 size={16} className="animate-spin" /> : <Mic size={16} />}
           </button>
         )}
+
+        {status === 'recording' && level.available && <VolumeMeter level={level} />}
 
         {hint && <span className={`text-xs ${MUTED}`}>{hint}</span>}
 
@@ -146,6 +177,29 @@ export function ReadAloudSwitch({ on, onChange }: ReadAloudSwitchProps) {
     >
       {on ? <Volume2 size={14} aria-hidden="true" /> : <VolumeX size={14} aria-hidden="true" />}
       Read questions aloud
+    </button>
+  )
+}
+
+export interface HandsFreeSwitchProps {
+  on: boolean
+  onChange: (on: boolean) => void
+}
+
+export function HandsFreeSwitch({ on, onChange }: HandsFreeSwitchProps) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={on}
+      onClick={() => onChange(!on)}
+      title="The microphone opens after each question and stops when you pause"
+      className={`flex items-center gap-1.5 text-xs transition-colors ${
+        on ? 'text-[#7CFFC4]' : `${MUTED} hover:text-[#E7ECF3]`
+      }`}
+    >
+      {on ? <Mic size={14} aria-hidden="true" /> : <MicOff size={14} aria-hidden="true" />}
+      Hands-free answers
     </button>
   )
 }

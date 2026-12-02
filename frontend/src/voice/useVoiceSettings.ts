@@ -8,12 +8,15 @@
  *   voice.ttsProvider    // for useSpeech
  *   voice.maxRecordingSeconds // for useVoiceRecorder
  *   voice.readAloud / voice.setReadAloud(true)
+ *   voice.handsFree / voice.setHandsFree(true)
  *
  * The server's settings (GET /candidate/voice/config) are asked once when the screen
  * opens. If the answer does not come, or is not what we expect, voice stays hidden and
  * the screen works by typing, as before. The "read questions aloud" choice is remembered
  * in this browser (localStorage, one yes/no); it defaults to off, so nothing speaks until
  * the candidate has clicked the switch (which also satisfies the browser's autoplay rule).
+ * Hands-free (task 9) is remembered the same way, and is off by default for the same
+ * reason: the microphone never opens by itself until the candidate has asked for it.
  *
  * See docs/architecture/voice.md ("Voice controls").
  */
@@ -24,6 +27,8 @@ import type { SpeechProvider } from './useSpeech'
 
 /** The key of the remembered choice. It holds "1" or "0", nothing else. */
 export const READ_ALOUD_KEY = 'voice.readAloud'
+/** The key of the hands-free choice. It holds "1" or "0", nothing else. */
+export const HANDS_FREE_KEY = 'voice.handsFree'
 
 export type VoiceSettingsStatus = 'loading' | 'ready' | 'unavailable'
 
@@ -41,6 +46,13 @@ export interface VoiceSettings {
   readAloud: boolean
   /** Remember the choice. */
   setReadAloud: (on: boolean) => void
+  /**
+   * Hands-free answers: the microphone opens after each question and stops on a pause.
+   * Chosen by the candidate, and the microphone is available.
+   */
+  handsFree: boolean
+  /** Remember the choice. */
+  setHandsFree: (on: boolean) => void
 }
 
 /** The server's answer as a VoiceConfig, or null when it is not in the shape we expect. */
@@ -58,17 +70,17 @@ export function normalizeVoiceConfig(data: unknown): VoiceConfig | null {
 }
 
 /** Browser storage can be missing or throw (private windows, blocked site data). */
-function readChoice(): boolean {
+function readChoice(key: string): boolean {
   try {
-    return localStorage.getItem(READ_ALOUD_KEY) === '1'
+    return localStorage.getItem(key) === '1'
   } catch {
     return false
   }
 }
 
-function writeChoice(on: boolean): void {
+function writeChoice(key: string, on: boolean): void {
   try {
-    localStorage.setItem(READ_ALOUD_KEY, on ? '1' : '0')
+    localStorage.setItem(key, on ? '1' : '0')
   } catch {
     // The choice still holds until the page is closed.
   }
@@ -81,7 +93,8 @@ interface Loaded {
 
 export function useVoiceSettings(): VoiceSettings {
   const [loaded, setLoaded] = useState<Loaded>({ status: 'loading', config: null })
-  const [chosen, setChosen] = useState(readChoice)
+  const [chosen, setChosen] = useState(() => readChoice(READ_ALOUD_KEY))
+  const [chosenHandsFree, setChosenHandsFree] = useState(() => readChoice(HANDS_FREE_KEY))
 
   useEffect(() => {
     let cancelled = false
@@ -99,20 +112,28 @@ export function useVoiceSettings(): VoiceSettings {
 
   const setReadAloud = useCallback((on: boolean) => {
     setChosen(on)
-    writeChoice(on)
+    writeChoice(READ_ALOUD_KEY, on)
+  }, [])
+
+  const setHandsFree = useCallback((on: boolean) => {
+    setChosenHandsFree(on)
+    writeChoice(HANDS_FREE_KEY, on)
   }, [])
 
   const config = loaded.config
   const enabled = config?.enabled === true
   const maxRecordingSeconds = config?.max_recording_seconds ?? 0
+  const micAvailable = enabled && maxRecordingSeconds > 0
 
   return {
     status: loaded.status,
     enabled,
-    micAvailable: enabled && maxRecordingSeconds > 0,
+    micAvailable,
     ttsProvider: config?.tts_provider ?? 'browser',
     maxRecordingSeconds,
     readAloud: enabled && chosen,
     setReadAloud,
+    handsFree: micAvailable && chosenHandsFree,
+    setHandsFree,
   }
 }

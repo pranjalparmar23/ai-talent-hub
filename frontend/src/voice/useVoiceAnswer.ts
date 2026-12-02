@@ -1,5 +1,5 @@
 /**
- * useVoiceAnswer — speak an answer, get its text (Phase 8, task 8).
+ * useVoiceAnswer — speak an answer, get its text (Phase 8, tasks 8 and 9).
  *
  *   const voice = useVoiceAnswer({ sessionId, maxSeconds, onText: (text) => setDraft(text) })
  *   <button onClick={voice.status === 'recording' ? voice.stop : voice.start} />
@@ -10,6 +10,15 @@
  * typed answer.
  *
  * - `status`: idle → requesting (waiting for the microphone) → recording → transcribing → idle.
+ * - `level`: how loud it is while recording (volume meter, "speaking"), from useAudioLevel.
+ *   It is shown in every mode, but only `handsFree` acts on it.
+ * - `handsFree`: the candidate does not click stop. A pause of about 2 seconds after
+ *   they have spoken ends the recording and sends it for transcription. If nobody speaks
+ *   for 8 seconds the recording is thrown away, nothing is sent, and `error` says so; the
+ *   microphone is not opened again by itself. Without `handsFree`, the sound is only
+ *   shown: a candidate who is thinking is never cut off. `autoStop` tells the screen
+ *   which of the two is true right now (it is false when this browser cannot measure
+ *   the sound, so the candidate stops by hand).
  * - `error` is a sentence ready to show (or null), from the recorder or from the server.
  *   Typing stays available for every one of them. It is cleared by the next start().
  * - `start()` is ignored while a recording or a transcription is under way, and when
@@ -25,7 +34,9 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { candidateAPI, type TranscribeResponse } from '../services/api'
 import { voiceError } from '../shared/errors'
 import { recorderMessage, transcribeMessage } from './voiceMessages'
+import { useAudioLevel, type AudioLevel } from './useAudioLevel'
 import { useVoiceRecorder, type VoiceRecording } from './useVoiceRecorder'
+import type { ActivityOptions, ActivityOutcome } from './voiceActivity'
 
 export type VoiceAnswerStatus = 'idle' | 'requesting' | 'recording' | 'transcribing'
 
@@ -36,6 +47,10 @@ export interface UseVoiceAnswerOptions {
   maxSeconds?: number
   /** False hides nothing by itself, but makes start() do nothing. Default true. */
   enabled?: boolean
+  /** Stop on a pause and give up when nobody speaks (see above). Default false. */
+  handsFree?: boolean
+  /** Settings for the pause detector, for tuning and tests. */
+  detector?: Partial<ActivityOptions>
   /** Called with the words that were said (never empty). The latest function is used. */
   onText: (text: string) => void
 }
@@ -48,6 +63,10 @@ export interface VoiceAnswer {
   elapsedSeconds: number
   /** The longest answer, in seconds. */
   maxSeconds: number
+  /** The sound while recording; idle otherwise. See useAudioLevel. */
+  level: AudioLevel
+  /** True while a pause will end the recording by itself: hands-free, and the sound can be measured. */
+  autoStop: boolean
   /** What to tell the candidate about the last attempt, or null. */
   error: string | null
   /** What this user can still use today, as of the last transcript; null if unknown. */
@@ -63,6 +82,10 @@ export interface VoiceAnswer {
 /** Same words as the server's `no_speech`, for a transcript that came back blank. */
 const NOTHING_HEARD = 'We could not hear anything. Please try again, or type your answer.'
 
+/** Hands-free gave up because nobody spoke. Nothing was recorded or sent. */
+const NOBODY_SPOKE =
+  'We did not hear anything, so nothing was sent. Click the microphone to try again, or type your answer.'
+
 /** One request for a transcript. `cancelled` means: ignore whatever it still reports. */
 interface Run {
   controller: AbortController
@@ -70,16 +93,16 @@ interface Run {
 }
 
 export function useVoiceAnswer(options: UseVoiceAnswerOptions): VoiceAnswer {
-  const { sessionId, enabled = true } = options
+  const { sessionId, enabled = true, handsFree = false } = options
 
   const [transcribing, setTranscribing] = useState(false)
   const [failure, setFailure] = useState<string | null>(null)
   const [remaining, setRemaining] = useState<TranscribeResponse['remaining']>(null)
 
   // The latest values, read by callbacks that outlive a render.
-  const latest = useRef({ sessionId, enabled, onText: options.onText })
+  const latest = useRef({ sessionId, enabled, handsFree, onText: options.onText })
   useEffect(() => {
-    latest.current = { sessionId, enabled, onText: options.onText }
+    latest.current = { sessionId, enabled, handsFree, onText: options.onText }
   })
 
   const runRef = useRef<Run | null>(null)
@@ -140,6 +163,21 @@ export function useVoiceAnswer(options: UseVoiceAnswerOptions): VoiceAnswer {
   const { start: startRecording, stop, cancel: cancelRecording, clearError: clearRecorderError } =
     recorder
 
+  // The sound of the recording. Only hands-free mode acts on a pause or on silence.
+  const onPause = useCallback(
+    (outcome: ActivityOutcome) => {
+      if (!latest.current.handsFree) return
+      if (outcome === 'silence') {
+        stop()
+        return
+      }
+      cancelRecording()
+      setFailure(NOBODY_SPOKE)
+    },
+    [stop, cancelRecording],
+  )
+  const level = useAudioLevel(recorder.stream, { detector: options.detector, onFinished: onPause })
+
   const start = useCallback(async () => {
     if (!latest.current.enabled || runRef.current) return
     setFailure(null)
@@ -177,6 +215,8 @@ export function useVoiceAnswer(options: UseVoiceAnswerOptions): VoiceAnswer {
     status,
     elapsedSeconds: recorder.elapsedSeconds,
     maxSeconds: recorder.maxSeconds,
+    level,
+    autoStop: handsFree && level.available && recorder.status === 'recording',
     error,
     remaining,
     start,
