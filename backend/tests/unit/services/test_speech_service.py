@@ -9,6 +9,7 @@ import httpx
 import pytest
 
 from app.services import speech_service as ss
+from app.services.delivery_metrics import Word
 from app.services.speech_service import (
     NoSpeechDetected,
     SpeechAudioRejected,
@@ -31,11 +32,19 @@ def segment(text="hello", start=0.0, end=2.0, **stats):
     return {"id": 0, "start": start, "end": end, "text": text, **(stats or GOOD)}
 
 
-def reply(text=SENTENCE, segments=None):
-    return {
+def reply(text=SENTENCE, segments=None, words=None):
+    body = {
         "text": f" {text}",
         "segments": [segment(text)] if segments is None else segments,
     }
+    if words is not None:
+        body["words"] = words
+    return body
+
+
+def spoken(text, start, end):
+    """One entry of Groq's `words` list."""
+    return {"word": text, "start": start, "end": end}
 
 
 class FakeGroq:
@@ -68,6 +77,8 @@ def key(monkeypatch):
     monkeypatch.setenv("GROQ_API_KEY", KEY)
     monkeypatch.delenv("VOICE_STT_MODEL", raising=False)
     monkeypatch.delenv("VOICE_MAX_AUDIO_BYTES", raising=False)
+    monkeypatch.delenv("VOICE_STT_PROMPT", raising=False)
+    monkeypatch.delenv("VOICE_STT_WORD_TIMESTAMPS", raising=False)
 
 
 @pytest.fixture
@@ -123,6 +134,118 @@ class TestSettings:
 
         assert svc.max_audio_bytes == 10 * 1024 * 1024
         assert "VOICE_MAX_AUDIO_BYTES" in caplog.text
+
+    def test_word_timestamps_are_on_by_default(self):
+        assert SpeechService().word_timestamps is True
+
+    @pytest.mark.parametrize(
+        "value", ["false", "False", "FALSE", "0", "no", "off", "  off  "]
+    )
+    def test_word_timestamps_can_be_switched_off(self, monkeypatch, value):
+        monkeypatch.setenv("VOICE_STT_WORD_TIMESTAMPS", value)
+
+        assert SpeechService().word_timestamps is False
+
+    @pytest.mark.parametrize("value", ["true", "TRUE", "1", "yes", "on", ""])
+    def test_word_timestamps_stay_on(self, monkeypatch, value):
+        monkeypatch.setenv("VOICE_STT_WORD_TIMESTAMPS", value)
+
+        assert SpeechService().word_timestamps is True
+
+    @pytest.mark.parametrize("value", ["maybe", "2", "disable"])
+    def test_a_bad_word_timestamp_flag_is_ignored(self, monkeypatch, caplog, value):
+        monkeypatch.setenv("VOICE_STT_WORD_TIMESTAMPS", value)
+
+        with caplog.at_level(logging.WARNING):
+            svc = SpeechService()
+
+        assert svc.word_timestamps is True
+        assert "VOICE_STT_WORD_TIMESTAMPS" in caplog.text
+
+    @pytest.mark.parametrize("value", ["true", "TRUE", " True ", "1", "yes", "on"])
+    def test_the_true_spellings(self, monkeypatch, value):
+        monkeypatch.setenv("SOME_FLAG", value)
+
+        assert ss._flag_setting("SOME_FLAG", False) is True
+
+    @pytest.mark.parametrize("value", ["false", "FALSE", " False ", "0", "no", "off"])
+    def test_the_false_spellings(self, monkeypatch, value):
+        monkeypatch.setenv("SOME_FLAG", value)
+
+        assert ss._flag_setting("SOME_FLAG", True) is False
+
+    @pytest.mark.parametrize("default", [True, False])
+    @pytest.mark.parametrize("value", [None, "", "   "])
+    def test_an_unset_or_blank_flag_keeps_the_default_without_a_warning(
+        self, monkeypatch, caplog, value, default
+    ):
+        if value is None:
+            monkeypatch.delenv("SOME_FLAG", raising=False)
+        else:
+            monkeypatch.setenv("SOME_FLAG", value)
+
+        with caplog.at_level(logging.WARNING):
+            result = ss._flag_setting("SOME_FLAG", default)
+
+        assert result is default
+        assert caplog.text == ""
+
+    @pytest.mark.parametrize("default", [True, False])
+    def test_a_flag_nobody_can_read_keeps_the_default(self, monkeypatch, default):
+        monkeypatch.setenv("SOME_FLAG", "perhaps")
+
+        assert ss._flag_setting("SOME_FLAG", default) is default
+
+    def test_there_is_no_prompt_by_default(self):
+        assert SpeechService().prompt == ""
+
+    def test_the_prompt_comes_from_the_environment_trimmed(self, monkeypatch):
+        monkeypatch.setenv("VOICE_STT_PROMPT", "  Umm, let me think.  ")
+
+        assert SpeechService().prompt == "Umm, let me think."
+
+    def test_a_blank_prompt_is_no_prompt(self, monkeypatch):
+        monkeypatch.setenv("VOICE_STT_PROMPT", "   ")
+
+        assert SpeechService().prompt == ""
+
+    def test_the_longest_prompt_is_500_characters(self):
+        assert ss.MAX_PROMPT_CHARS == 500
+
+    def test_a_prompt_of_exactly_the_longest_size_is_kept_without_a_warning(
+        self, monkeypatch, caplog
+    ):
+        monkeypatch.setenv("VOICE_STT_PROMPT", "a" * 500)
+
+        with caplog.at_level(logging.WARNING):
+            svc = SpeechService()
+
+        assert svc.prompt == "a" * 500
+        assert "VOICE_STT_PROMPT" not in caplog.text
+
+    def test_a_longer_prompt_is_cut_at_the_limit(self, monkeypatch):
+        monkeypatch.setenv("VOICE_STT_PROMPT", "x" * 600)
+
+        assert SpeechService().prompt == "x" * 500
+
+    def test_a_cut_that_ends_on_a_space_leaves_no_trailing_space(self, monkeypatch):
+        monkeypatch.setenv("VOICE_STT_PROMPT", "a" * 499 + " " + "b" * 10)
+
+        assert SpeechService().prompt == "a" * 499
+
+    def test_a_longer_prompt_is_shortened_and_the_text_is_not_logged(
+        self, monkeypatch, caplog
+    ):
+        monkeypatch.setenv("VOICE_STT_PROMPT", "secret words " * 100)
+
+        with caplog.at_level(logging.WARNING):
+            svc = SpeechService()
+
+        assert len(svc.prompt) <= ss.MAX_PROMPT_CHARS
+        assert svc.prompt.startswith("secret words")
+        assert not svc.prompt.endswith(" ")
+        assert "VOICE_STT_PROMPT" in caplog.text
+        assert "secret words" not in caplog.text
 
     def test_constructor_takes_no_arguments(self):
         # Routes use Depends(SpeechService); an argument would become a query field.
@@ -265,6 +388,240 @@ class TestRequest:
         body = groq.requests[0].content.decode("latin-1")
         assert "Content-Type: audio/webm\r\n" in body
         assert "codecs" not in body
+
+
+class TestWordTimestampRequest:
+    async def test_asks_for_words_and_segments(self, service, groq):
+        await say(service)
+
+        body = groq.requests[0].content.decode("latin-1")
+        asked = re.findall(
+            r'name="timestamp_granularities\[\]"\r\n\r\n([a-z]+)\r\n', body
+        )
+        assert sorted(asked) == ["segment", "word"]
+
+    async def test_asks_for_nothing_when_switched_off(self, service, groq):
+        service.word_timestamps = False
+
+        await say(service)
+
+        assert b"timestamp_granularities" not in groq.requests[0].content
+
+    async def test_no_prompt_is_sent_by_default(self, service, groq):
+        await say(service)
+
+        assert b'name="prompt"' not in groq.requests[0].content
+
+    async def test_the_prompt_is_sent_when_there_is_one(self, service, groq):
+        service.prompt = "Umm, let me think like, hmm..."
+
+        await say(service)
+
+        body = groq.requests[0].content.decode("latin-1")
+        assert re.search(
+            r'name="prompt"\r\n\r\nUmm, let me think like, hmm\.\.\.\r\n', body
+        )
+
+    async def test_the_other_settings_are_still_sent(self, service, groq):
+        service.prompt = "hmm"
+
+        await say(service)
+
+        body = groq.requests[0].content.decode("latin-1")
+        for name, value in {
+            "model": "whisper-large-v3-turbo",
+            "language": "en",
+            "temperature": "0",
+            "response_format": "verbose_json",
+        }.items():
+            assert re.search(rf'name="{name}"\r\n\r\n{value}\r\n', body), name
+
+    async def test_still_makes_exactly_one_request(self, service, groq):
+        await say(service)
+
+        assert len(groq.requests) == 1
+
+
+class TestWords:
+    async def test_the_words_come_back_in_order_and_cleaned(self, service, groq):
+        groq.body = reply(
+            words=[
+                spoken(" Tell", 0.0, 0.25),
+                spoken(" me,", 0.25, 0.5),
+                spoken(" um", 1.0, 1.25),
+            ]
+        )
+
+        transcript = await say(service)
+
+        assert transcript.words == (
+            Word("tell", 0.0, 0.25),
+            Word("me", 0.25, 0.5),
+            Word("um", 1.0, 1.25),
+        )
+        assert isinstance(transcript.words, tuple)
+
+    async def test_no_words_in_the_reply_give_none(self, service, groq):
+        groq.body = reply()
+
+        assert (await say(service)).words == ()
+
+    @pytest.mark.parametrize("words", [None, "text", {"word": "um"}, 5, []])
+    async def test_a_words_value_that_is_not_a_list_of_words_gives_none(
+        self, service, groq, words
+    ):
+        groq.body = {**reply(), "words": words}
+
+        assert (await say(service)).words == ()
+
+    async def test_a_bad_entry_costs_one_word(self, service, groq):
+        groq.body = reply(
+            words=[
+                spoken("one", 0.0, 0.5),
+                None,
+                {"word": "two"},
+                spoken("three", 2.0, 1.0),
+                spoken("four", 1.0, 1.5),
+            ]
+        )
+
+        transcript = await say(service)
+
+        assert [w.text for w in transcript.words] == ["one", "four"]
+
+    async def test_the_words_change_nothing_else(self, service, groq):
+        plain = await say(service)
+        groq.body = reply(words=[spoken("hello", 0.0, 9.0)])
+
+        with_words = await say(service)
+
+        assert with_words.text == plain.text
+        assert with_words.audio_seconds == plain.audio_seconds
+        assert with_words.segments == plain.segments
+
+    async def test_words_are_read_even_when_the_flag_is_off(self, service, groq):
+        # What Groq sent is what is used; the flag only decides what is asked for.
+        service.word_timestamps = False
+        groq.body = reply(words=[spoken("hello", 0.0, 0.5)])
+
+        assert (await say(service)).words == (Word("hello", 0.0, 0.5),)
+
+    async def test_silent_audio_with_words_is_still_refused(self, service, groq):
+        groq.body = reply(
+            segments=[segment("you", **SILENT)], words=[spoken("you", 0, 1)]
+        )
+
+        with pytest.raises(NoSpeechDetected):
+            await say(service)
+
+    async def test_the_words_are_not_logged(self, service, groq, caplog):
+        groq.body = reply(words=[spoken("zebrafish", 0.0, 0.5)])
+
+        with caplog.at_level(logging.DEBUG):
+            await say(service)
+
+        assert "zebrafish" not in caplog.text
+
+    def test_a_transcript_made_the_old_way_has_no_words(self):
+        assert Transcript("hi", None, 0.1, 0).words == ()
+
+    def test_a_transcript_is_frozen(self):
+        with pytest.raises(AttributeError):
+            Transcript("hi", None, 0.1, 0).words = ()  # type: ignore[misc]
+
+
+class TestEchoCheck:
+    def test_nothing_said_is_never_an_echo(self):
+        assert ss._echoes_prompt("", "Umm, let me think") is False
+        assert ss._echoes_prompt("...", "Umm, let me think") is False
+
+    def test_nothing_to_echo_is_never_an_echo(self):
+        assert ss._echoes_prompt("hello", "") is False
+        assert ss._echoes_prompt("hello", "...") is False
+
+    def test_whole_words_in_order_are_an_echo(self):
+        assert ss._echoes_prompt("let me think", "Umm, let me think like") is True
+
+    def test_part_of_a_word_is_not(self):
+        assert ss._echoes_prompt("thin", "Umm, let me think like") is False
+
+
+PROMPT = "Umm, let me think like, hmm... Okay, here's what I'm, like, thinking."
+
+
+class TestPromptEcho:
+    """Whisper can write its prompt back when the audio holds no speech."""
+
+    @pytest.fixture(autouse=True)
+    def with_a_prompt(self, service):
+        service.prompt = PROMPT
+
+    async def refused(self, service, groq, text, **kwargs):
+        groq.body = reply(text)
+        with pytest.raises(NoSpeechDetected) as caught:
+            await say(service, **kwargs)
+        return caught.value
+
+    async def test_the_whole_prompt_is_refused(self, service, groq):
+        error = await self.refused(service, groq, PROMPT)
+
+        assert error.detail == "prompt echoed"
+        assert str(error) == ss._SAFE_MESSAGES["no_speech"]
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "Umm, let me think",
+            "hmm... Okay, here's what",
+            "like, thinking.",
+            "let me think like",
+            "UMM LET ME THINK",
+            "umm let me think",
+            "Okay",
+        ],
+    )
+    async def test_a_piece_of_the_prompt_is_refused(self, service, groq, text):
+        error = await self.refused(service, groq, text)
+
+        assert error.detail == "prompt echoed"
+
+    async def test_it_carries_the_audio_length_so_the_quota_is_adjusted(
+        self, service, groq
+    ):
+        error = await self.refused(service, groq, PROMPT, declared_seconds=6.5)
+
+        assert error.audio_seconds == 6.5
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            PROMPT + " I would use a cache.",
+            "I would use a cache. " + PROMPT,
+            "Let me think about the cache design",
+            "think let me",
+            "hm",
+            "I was thinking about caches",
+            "Umm, let me think about it",
+        ],
+    )
+    async def test_a_real_answer_is_kept(self, service, groq, text):
+        groq.body = reply(text)
+
+        assert (await say(service)).text == text
+
+    async def test_without_a_prompt_nothing_is_taken_for_one(self, service, groq):
+        service.prompt = ""
+        groq.body = reply(PROMPT)
+
+        assert (await say(service)).text == PROMPT
+
+    async def test_a_one_word_answer_that_is_in_the_prompt_is_taken_for_it(
+        self, service, groq
+    ):
+        # The price of the guard: answers this short are not answers anyway.
+        error = await self.refused(service, groq, "Thinking")
+
+        assert error.detail == "prompt echoed"
 
 
 # ── Refused before any call ──────────────────────────────────────────────────
