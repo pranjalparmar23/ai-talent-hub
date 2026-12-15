@@ -368,6 +368,7 @@ async def transcribe_interview_answer(
         audio,
         request.headers.get("content-type", ""),
         declared,
+        session_id=session_id,
     )
     return TranscribeResponse(**result)
 

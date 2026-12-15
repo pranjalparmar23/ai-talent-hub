@@ -11,6 +11,7 @@ network or a key.
 """
 
 import logging
+import re
 import uuid
 
 import pytest
@@ -23,6 +24,8 @@ from app.agents.shared.memory_agent import MemoryAgent
 from app.main import app
 from app.middleware import rate_limit
 from app.middleware.auth import get_current_user
+from app.services.delivery_metrics import Word
+from app.services.delivery_store import DeliveryStore
 from app.services.interview_service import MAX_QUESTIONS, InterviewService
 from app.services.speech_service import (
     NoSpeechDetected,
@@ -30,6 +33,7 @@ from app.services.speech_service import (
     SpeechNotConfigured,
     SpeechRateLimited,
     SpeechUnavailable,
+    Transcript,
 )
 from app.services.voice_quota_service import VoiceLimits, VoiceQuotaService
 from app.services.voice_service import VoiceService
@@ -120,6 +124,7 @@ def voice(redis):
     service.quota.client = redis
     service.quota.clock = redis.clock
     service.quota.limits = VoiceLimits()
+    service.delivery.client = redis
     return service
 
 
@@ -158,6 +163,17 @@ async def send(client, session_id, body=AUDIO, content_type=TYPE, **headers):
     if content_type is not None:
         headers["Content-Type"] = content_type
     return await client.post(url(session_id), content=body, headers=headers)
+
+
+def with_words(voice, count: int = 20) -> None:
+    """The fake Groq now returns word times too, so a delivery clip is kept."""
+    voice.speech.result = Transcript(
+        text=TEXT,
+        audio_seconds=30.2,
+        latency_s=0.3,
+        segments=2,
+        words=tuple(Word(f"word{n}", n * 0.5, n * 0.5 + 0.3) for n in range(count)),
+    )
 
 
 def detail(response) -> dict:
@@ -201,6 +217,8 @@ class TestSuccess:
             "audio_seconds": 30.2,
             # the lowest room: the organisation's 10 calls a minute, less this one
             "remaining": {"requests": 9, "seconds": 869},
+            # no word times in this transcript, so nothing was measured
+            "clip_id": None,
         }
 
     async def test_no_field_the_service_returns_is_dropped_by_the_route(
@@ -214,6 +232,53 @@ class TestSuccess:
         ).json()
 
         assert set(from_service) <= set(from_route)
+
+    async def test_a_recording_with_word_times_returns_a_clip_id(
+        self, client, session_id, voice, redis
+    ):
+        with_words(voice)
+
+        response = await send(client, session_id, **{"X-Audio-Duration": "31"})
+
+        assert response.status_code == 200, response.text
+        clip_id = response.json()["clip_id"]
+        assert re.fullmatch(r"[0-9a-f]{32}", clip_id)
+        # kept for this interview, under that id, and nowhere else
+        assert [k for k in redis.values if k.startswith("voice:delivery:")] == [
+            DeliveryStore.key(session_id, clip_id)
+        ]
+
+    async def test_the_reply_carries_a_name_for_the_numbers_not_the_numbers(
+        self, client, session_id, voice
+    ):
+        with_words(voice)
+
+        body = (await send(client, session_id)).json()
+
+        assert set(body) == {"text", "audio_seconds", "remaining", "clip_id"}
+
+    async def test_the_interview_in_the_path_names_the_stored_numbers(
+        self, client, session_id, voice, redis
+    ):
+        with_words(voice)
+
+        # The same interview, spelled in capitals: still the same keys.
+        response = await send(client, session_id.upper())
+
+        assert response.status_code == 200, response.text
+        clip_id = response.json()["clip_id"]
+        assert DeliveryStore.key(session_id, clip_id) in redis.values
+
+    async def test_a_failed_recording_keeps_nothing(
+        self, client, session_id, voice, redis
+    ):
+        with_words(voice)
+        voice.speech.error = NoSpeechDetected("nothing heard", audio_seconds=3.0)
+
+        response = await send(client, session_id)
+
+        assert response.status_code == 422
+        assert [k for k in redis.values if k.startswith("voice:delivery:")] == []
 
     async def test_the_audio_and_its_type_reach_the_speech_service_unchanged(
         self, client, session_id, voice
@@ -709,6 +774,13 @@ class TestOpenApi:
 
         assert [p["name"] for p in headers] == ["x-audio-duration"]
         assert headers[0]["required"] is False
+
+    async def test_the_page_lists_the_clip_id_as_optional(self, client):
+        schema = (await client.get("/openapi.json")).json()
+
+        fields = schema["components"]["schemas"]["TranscribeResponse"]
+        assert "clip_id" in fields["properties"]
+        assert "clip_id" not in fields.get("required", [])
 
     async def test_errors_are_documented_with_the_error_model(self, operation):
         for code in ("404", "422", "429"):

@@ -456,7 +456,8 @@ Response `200` (`TranscribeResponse`):
 {
   "text": "I would start by checking the logs and the recent deploys.",
   "audio_seconds": 8.08,
-  "remaining": { "requests": 9, "seconds": 890 }
+  "remaining": { "requests": 9, "seconds": 890 },
+  "clip_id": "9f2c4a7e1b6d4e0a8c35d2f1b7a60e94"
 }
 ```
 
@@ -465,6 +466,7 @@ Response `200` (`TranscribeResponse`):
 | `text` | string | What was said. Never empty |
 | `audio_seconds` | number or null | Length of the recording as measured by the speech service |
 | `remaining` | object or null | What this user can still use now: the lowest of their own and the organisation's room (`requests`, `seconds`). `null` when the counters cannot be read; the text is still valid |
+| `clip_id` | string or null | A name for the delivery numbers the server kept for this recording (pace, filler words, long pauses): 32 lower-case hex characters. It holds no numbers. The app sends it back with the answer through `…/respond`. `null` when nothing was kept: Groq sent no word times, or the numbers could not be stored. The text is still valid. Older clients can ignore the field |
 
 Errors. Every one has `detail = {"code", "message"}`, plus `retry_after` (whole seconds) and a
 `Retry-After` header when the wait is known. `message` is short, safe to show, and points the
@@ -493,6 +495,12 @@ Notes:
   and a finished one use no quota.
 - Refused calls (400, 404, 409, 413 and the limit errors) never reach Groq. A call that fails
   at Groq for any reason other than "no speech" does not use the user's allowance.
+- Delivery numbers (Phase 8, task 10): the server measures pace, filler words and long pauses
+  from the word times Groq returns, and keeps **only those numbers** for 2 hours
+  (`VOICE_DELIVERY_TTL_SECONDS`), under the interview and the `clip_id`. No audio, text or
+  word-by-word times are kept. A `clip_id` works once, and only for the interview it came
+  from. The numbers never change a score. If they cannot be worked out or stored, the call
+  still succeeds with `clip_id: null`.
 - Example (replace `$TOKEN` and `$SESSION_ID`):
 
 ```
@@ -801,6 +809,7 @@ Newest first. Add one line per API change.
 
 | Date | Phase | Change |
 |---|---|---|
+| 2026-12-15 | 8 | `POST /api/candidate/interview/{session_id}/transcribe` now also returns `clip_id` (string or null), a name for the delivery numbers (pace, filler words, long pauses) the server kept for the recording. Backwards compatible: the other fields are unchanged and older clients can ignore it. |
 | 2026-11-30 | 8 | Added `GET /api/candidate/voice/config` (whether voice is on, which voice reads questions, the longest recording; total now 30). Needs sign-in, holds nothing secret, uses no Redis or Groq. |
 | 2026-11-27 | 8 | Added `POST /api/candidate/interview/{session_id}/speak` (an interviewer question as a WAV file, Orpheus, cached; total now 29). Returns audio, not JSON; errors use the same `{code, message, retry_after?}` object. New 502 status; the browser may read `X-Voice-Cache` and `Retry-After`. |
 | 2026-11-27 | 8 | Added `POST /api/candidate/interview/{session_id}/transcribe` (voice answer to text; the index total is corrected to 28). Its errors use an object `detail` with a `code`. New 503 status and voice limits documented. |

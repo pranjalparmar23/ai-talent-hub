@@ -330,6 +330,11 @@ class TranscribeResponse(BaseModel):
     audio_seconds: Optional[float] = None
     # None when the quota counters could not be read; the text is still valid.
     remaining: Optional[VoiceRemaining] = None
+    # Names the delivery numbers (pace, fillers, pauses) the server kept for this
+    # recording. Send it back with the answer through /respond. None when there is
+    # nothing to keep: no word times, or the store was not available. It carries no
+    # numbers itself, and an answer without it is simply not measured.
+    clip_id: Optional[str] = None
 
 
 class SpeakRequest(BaseModel):
