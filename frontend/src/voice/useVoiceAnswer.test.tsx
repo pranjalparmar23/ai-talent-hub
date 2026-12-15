@@ -117,7 +117,7 @@ function holdTheServer() {
 }
 
 function setup(options: Partial<UseVoiceAnswerOptions> = {}) {
-  const onText = vi.fn<(text: string) => void>()
+  const onText = vi.fn<(text: string, clipId: string | null) => void>()
   const view = renderHook((props: UseVoiceAnswerOptions) => useVoiceAnswer(props), {
     initialProps: { sessionId: SESSION, maxSeconds: 120, onText, ...options } as UseVoiceAnswerOptions,
   })
@@ -313,8 +313,71 @@ describe('a recording becomes text', () => {
     await calls[0]!.ok(transcript({ text: '  I would check the logs.  \n' }))
 
     expect(onText).toHaveBeenCalledTimes(1)
-    expect(onText).toHaveBeenCalledWith('I would check the logs.')
+    expect(onText).toHaveBeenCalledWith('I would check the logs.', null)
     expect(result.current.error).toBeNull()
+  })
+
+  describe('the clip id', () => {
+    const CLIP = '0123456789abcdef0123456789abcdef'
+
+    it('gives the id the server named, with the words', async () => {
+      const { onText } = setup()
+      await deliver()
+
+      await calls[0]!.ok(transcript({ clip_id: CLIP }))
+
+      expect(onText).toHaveBeenCalledWith('I would start by checking the logs.', CLIP)
+    })
+
+    it.each([
+      ['null', null],
+      ['missing', undefined],
+      ['empty', ''],
+      ['a number', 12],
+      ['an object', {}],
+      ['too long for the server', 'a'.repeat(65)],
+    ])('gives null when the id is %s', async (_name, clip) => {
+      const { onText } = setup()
+      await deliver()
+
+      await calls[0]!.ok(transcript({ clip_id: clip as unknown as string }))
+
+      expect(onText).toHaveBeenCalledTimes(1)
+      expect(onText.mock.calls[0]![1]).toBeNull()
+    })
+
+    it('still takes an id of exactly the longest size', async () => {
+      const { onText } = setup()
+      await deliver()
+      const longest = 'b'.repeat(64)
+
+      await calls[0]!.ok(transcript({ clip_id: longest }))
+
+      expect(onText.mock.calls[0]![1]).toBe(longest)
+    })
+
+    it('does not give an id when nothing was heard', async () => {
+      const { onText } = setup()
+      await deliver()
+
+      await calls[0]!.ok(transcript({ text: '   ', clip_id: CLIP }))
+
+      expect(onText).not.toHaveBeenCalled()
+    })
+
+    it('gives each recording its own id', async () => {
+      const { onText } = setup()
+
+      await deliver()
+      await calls[0]!.ok(transcript({ text: 'First.', clip_id: CLIP }))
+      await deliver()
+      await calls[1]!.ok(transcript({ text: 'Second.', clip_id: null }))
+
+      expect(onText.mock.calls).toEqual([
+        ['First.', CLIP],
+        ['Second.', null],
+      ])
+    })
   })
 
   it('uses the latest onText, not the one from the first render', async () => {
@@ -379,7 +442,7 @@ describe('a recording becomes text', () => {
     await calls[0]!.ok(transcript({ text: 'Old.' }))
     await calls[1]!.ok(transcript({ text: 'New.' }))
 
-    expect(onText.mock.calls).toEqual([['New.']])
+    expect(onText.mock.calls).toEqual([['New.', null]])
   })
 
   it('handles one answer after another', async () => {
@@ -390,7 +453,7 @@ describe('a recording becomes text', () => {
     await deliver()
     await calls[1]!.ok(transcript({ text: 'Second.' }))
 
-    expect(onText.mock.calls).toEqual([['First.'], ['Second.']])
+    expect(onText.mock.calls).toEqual([['First.', null], ['Second.', null]])
   })
 
   it.each(['', '   ', '\n\t'])('says nothing was heard for the text %p', async (text) => {
@@ -635,7 +698,7 @@ describe('cancel', () => {
     expect(rec.start).not.toHaveBeenCalled()
     await calls[1]!.ok(transcript({ text: 'New answer.' }))
 
-    expect(onText.mock.calls).toEqual([['New answer.']])
+    expect(onText.mock.calls).toEqual([['New answer.', null]])
     expect(result.current.status).toBe('idle')
   })
 

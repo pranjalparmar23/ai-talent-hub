@@ -9,6 +9,11 @@
  * the screen puts the text in the answer box, the candidate edits it, and sends it as any
  * typed answer.
  *
+ * `onText(text, clipId)` also gets the `clip_id` the server gave for the recording (Phase 8,
+ * task 10), or null when it gave none. The screen keeps it with the answer and sends it
+ * back, so the server can attach the delivery numbers (pace, filler words, pauses) to that
+ * answer. The id is only a name: the numbers themselves never come to the browser here.
+ *
  * - `status`: idle → requesting (waiting for the microphone) → recording → transcribing → idle.
  * - `level`: how loud it is while recording (volume meter, "speaking"), from useAudioLevel.
  *   It is shown in every mode, but only `handsFree` acts on it.
@@ -31,7 +36,7 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { candidateAPI, type TranscribeResponse } from '../services/api'
+import { candidateAPI, MAX_CLIP_ID_LENGTH, type TranscribeResponse } from '../services/api'
 import { voiceError } from '../shared/errors'
 import { recorderMessage, transcribeMessage } from './voiceMessages'
 import { useAudioLevel, type AudioLevel } from './useAudioLevel'
@@ -51,8 +56,11 @@ export interface UseVoiceAnswerOptions {
   handsFree?: boolean
   /** Settings for the pause detector, for tuning and tests. */
   detector?: Partial<ActivityOptions>
-  /** Called with the words that were said (never empty). The latest function is used. */
-  onText: (text: string) => void
+  /**
+   * Called with the words that were said (never empty), and the clip id of the recording
+   * (null when there is none). The latest function is used.
+   */
+  onText: (text: string, clipId: string | null) => void
 }
 
 export interface VoiceAnswer {
@@ -131,11 +139,18 @@ export function useVoiceAnswer(options: UseVoiceAnswerOptions): VoiceAnswer {
       setTranscribing(true)
 
       let heard = ''
+      let clipId: string | null = null
       try {
         const { data } = await candidateAPI.transcribeAnswer(id, recording, run.controller.signal)
         if (run.cancelled) return
         setRemaining(data.remaining ?? null)
         heard = typeof data.text === 'string' ? data.text.trim() : ''
+        // A name that the server would refuse (too long) is not worth sending back: it
+        // would stop the whole answer from being sent.
+        clipId =
+          typeof data.clip_id === 'string' && data.clip_id !== '' && data.clip_id.length <= MAX_CLIP_ID_LENGTH
+            ? data.clip_id
+            : null
         if (heard === '') {
           setFailure(transcribeMessage({ code: 'no_speech', message: NOTHING_HEARD }))
         }
@@ -151,7 +166,7 @@ export function useVoiceAnswer(options: UseVoiceAnswerOptions): VoiceAnswer {
       }
       // Outside the try, so a fault in the screen's own handler is not reported as a
       // voice error. `heard` is only set by a run that was not cancelled.
-      if (heard !== '') latest.current.onText(heard)
+      if (heard !== '') latest.current.onText(heard, clipId)
     },
     [abandon],
   )

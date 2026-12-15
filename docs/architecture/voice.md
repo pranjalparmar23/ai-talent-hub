@@ -1,6 +1,6 @@
 # Voice interview architecture
 
-**Status:** decided 2026-11-25 (Phase 8, Task 1), numbers measured the same day. Implementation follows in Tasks 2–17 (Tasks 2–9 are done).
+**Status:** decided 2026-11-25 (Phase 8, Task 1), numbers measured the same day. Implementation follows in Tasks 2–17 (Tasks 2–10 are done).
 **Owner:** Dev Lead. **Related:** Decision D6 (speech stack), risks R3, R4, R11.
 
 This page records how the interview gets a voice, why, and which numbers the choice rests on. Everything runs on the **Groq free tier**; no paid service is used.
@@ -534,6 +534,69 @@ All eight numbers are in `DEFAULT_ACTIVITY_OPTIONS` (`calibrationMs`, `minThresh
 6. Switch it off while a question is being read: the voice stops and the microphone does not open.
 7. In a noisy room (a fan, music), check that speech still starts and that a pause still ends the answer. If not, see open item 28.
 
+## Delivery metrics (Task 10)
+
+How an answer was *delivered*, as numbers the candidate can read on the feedback screen (Task 11): **pace** (words a minute), **filler words** and **long pauses**. They come from the word times that Whisper returns with the text. They are information for the candidate and **never part of a score**.
+
+**The path of one spoken answer.**
+
+1. `/transcribe` asks Whisper for word times, measures them (`delivery_metrics.measure`) and keeps **only the numbers** in Redis (`DeliveryStore`, key `voice:delivery:{interview id}:{clip_id}`). It returns the usual `text` and `remaining` plus `clip_id`: a name for that recording (32 lower-case hex characters), or `null` when nothing was kept.
+2. The browser keeps the `clip_id`s of the recordings that are in the answer box (`useVoiceAnswer` hands each to `InterviewChat`, which holds them next to the draft) and sends them back with the answer: `POST …/respond` with `{ "response": "…", "voice_clips": ["…"] }`. A typed answer sends the body it always did, `{ "response": "…" }`.
+3. `/respond` saves the answer first. Only then does `InterviewService` take the clips out of Redis (`GETDEL`, so a clip is used once), combine the recordings of that answer and add `{"answer": n, …numbers}` to the new `InterviewSession.delivery` column (JSON). This step never raises: if anything fails, the answer is still saved and simply has no numbers.
+4. `/feedback` returns `delivery`: `null` when no answer was spoken, otherwise `{answers_spoken, answers_total, overall, per_answer}`. It is built from the saved entries on every call (`delivery_report.build_report`) and is **not** saved with the feedback, so a new rule shows on old interviews too.
+
+| Field (in `overall` and in each `per_answer` item) | Meaning |
+|---|---|
+| `words` | Words said |
+| `speaking_seconds` | From the first word to the last |
+| `pace_wpm` | Words a minute, or `null` when there is too little speech |
+| `fillers`, `filler_count`, `filler_per_100` | Filler words by name, their total, and the total for every 100 words (`null` with no words) |
+| `long_pauses`, `longest_pause_seconds` | Gaps between two words of at least 1.5 s, and the longest gap (`null` with none) |
+| `answer` (`per_answer` only) | Which answer of the interview, 1 being the first |
+
+**The rules (`delivery_metrics.py`).** No library; the settings are constants at the top of the file.
+
+- *Pace* needs at least **10 words** and **5 s** of speech, and is left out (`null`) above **400 wpm**, which is a timing fault, not a speaker.
+- *Fillers:* um, uh, er, ah, hmm (any of the usual spellings, such as umm or erm), basically, literally, "you know" and "I mean". The last two count only when they interrupt a sentence, not in "do you know what" or "what I mean by".
+- *Long pause:* a gap of at least **1.5 s** between two words. A word with no text, a missing or negative time, a time past an hour or an end before its start is skipped, so one bad entry costs one word and not the whole answer; the rest are put in time order. Without any usable word nothing is measured, and the answer is treated as typed.
+- The thresholds are first guesses. They are calibrated on real recordings in Task 16.
+
+**What the evaluator sees.** Only that the answer was spoken: the transcript marks it "Candidate (spoken)" and one note (`SPOKEN_ANSWERS_NOTE`) tells the evaluator that speech recognition can misspell technical terms and names or drop and add fillers, so it must **judge content, not recognition errors**, and must not comment on how the candidate sounded. It never gets a timing number, so delivery cannot change a score.
+
+**Settings** (all in `backend/.env.example`). `VOICE_DELIVERY_TTL_SECONDS` (default 7200): how long the numbers wait in Redis for the answer to be sent. `VOICE_STT_WORD_TIMESTAMPS` (default true): ask Whisper for word times; set it to false only if Groq starts refusing them, and no answer is then measured. `VOICE_STT_PROMPT` (off by default): an optional text of at most 500 characters that can make Whisper keep um and uh; try it on real clips first, because it can change the words around it (open item 36). An interview with spoken answers needs `alembic upgrade head` (revision `7a3d9f2b6c18`, which adds the `delivery` column).
+
+**Limits.**
+
+- An answer counts as spoken only if it comes with a valid clip id. If the word times or Redis fail, the answer is treated as typed: no numbers, and no "spoken" note for the evaluator.
+- A mixed answer (typed and spoken) measures the spoken part only.
+- English only: the filler list is English, and Whisper is asked for English.
+- **The filler counts are a lower bound.** Whisper often leaves out um and uh when it writes the text, so a candidate can have more fillers than shown.
+- The numbers are approximate; they come from word times that Whisper estimates.
+- Up to 10 clips can be sent for one answer. The browser keeps the newest 10; the server refuses a longer list (422) and a clip id over 64 characters.
+- A clip that was not sent within 2 hours is gone, and so is its measurement.
+
+**Privacy.** What is kept is **numbers only**: no audio, no text and no word-by-word times, and the Redis entry is deleted when it is used or after 2 hours. The key has the interview id and a random name, and the logs hold no numbers. The saved entries in the database are the same numbers, attached to the answer, and go with the interview.
+
+**Frontend (`frontend/src/…`).**
+
+| File | Change |
+|---|---|
+| `services/api.ts` | `TranscribeResponse.clip_id`; `respondToInterview(sessionId, response, voiceClips?)` (the body is `{ response }` when there are no clips); the types `DeliveryNumbers`, `DeliveryAnswer`, `DeliveryReport` and `InterviewFeedback.delivery`; `MAX_CLIP_ID_LENGTH` (64) and `MAX_VOICE_CLIPS` (10) |
+| `voice/useVoiceAnswer.ts` | `onText(text, clipId)`: the id from the server, or `null` when it is missing, empty, not text or longer than 64 characters (the server would refuse the whole answer for it) |
+| `candidate/InterviewChat.tsx` | Keeps the clip ids of the answer box, sends them with the answer and gives them back with the words if sending fails |
+
+On the screen: a recording adds its id to the list (the oldest is dropped past 10); **emptying the answer box** (or leaving only spaces) forgets the list, because what is typed next is a new answer; **sending** takes the list at once, like the draft; if sending **fails**, the list comes back with the words, unless a newer recording has already arrived; **another interview** starts with an empty list. Editing the words keeps the list: the measurement is about the recording, and the candidate may have fixed a misheard word.
+
+**Tests.** Backend: `test_delivery_metrics.py`, `test_delivery_store.py`, `test_delivery_report.py`, and the added cases in `test_speech_service.py`, `test_voice_service.py`, `test_transcribe_routes.py`, `test_interview_service.py` and `test_evaluation_agent.py`. Frontend: `api.voice.test.ts` (the request body with and without clips), `useVoiceAnswer.test.tsx` and its `.recorder` file (the id passed on, every shape of a bad id, the 64-character edge), and `InterviewChat.test.tsx` (spoken, mixed and typed answers, the cap of 10, emptied box, failed send, a newer clip not overwritten, another interview). Each was checked by changing the code on purpose, and a test was added for every change that nothing caught. None of them uses the network, so **real speech has not been measured yet** (open items 35 and 36).
+
+**Manual check** (backend with `alembic upgrade head` done, `npm run dev`, an interview started, Chrome, a real microphone):
+
+1. Record an answer of two or three sentences with a clear "um" in it, and click stop. The words appear in the answer box. In the browser's network tab the `/transcribe` reply has a `clip_id`.
+2. Send the answer. The `/respond` request body has `voice_clips` with that id. Do the same with a typed answer: the body is only `response`.
+3. Finish the interview and open `GET …/feedback` (or the page): `delivery` has `answers_spoken: 1`, and `per_answer[0]` has words, pace, fillers and pauses. A typed-only interview has `delivery: null`.
+4. In Redis, `docker exec ath_redis redis-cli --scan --pattern 'voice:delivery:*'` shows no key once the answer is sent (the clip was taken out), and a recording that was never sent disappears after two hours.
+5. Record, empty the answer box, type a new answer and send it: no `voice_clips`.
+
 ## Privacy
 
 - Consent is asked before the first recording (Task 12). Without it the microphone button does not appear.
@@ -541,6 +604,7 @@ All eight numbers are in `DEFAULT_ACTIVITY_OPTIONS` (`calibrationMs`, `minThresh
 - A spoken question made with Orpheus is the interviewer's question, not the candidate's voice. The question text is sent to Groq; the clip is cached in Redis for 3 days with no user id in the key (see the Speak endpoint section).
 - The recorder keeps the audio only in memory until it is handed to the upload, and releases the microphone when the recording ends, is cancelled or the screen is left (see the Voice recorder section).
 - The only things the interview screen stores in the browser are the yes/no of "Read questions aloud" (`localStorage`, key `voice.readAloud`) and of "Hands-free answers" (key `voice.handsFree`). Transcripts and audio are never stored there.
+- Delivery numbers (Task 10, see its section) are kept as numbers only: no audio, no text, no word-by-word times. A recording's numbers wait in Redis for at most 2 hours (`VOICE_DELIVERY_TTL_SECONDS`) and are deleted when the answer is sent; the saved numbers belong to the interview.
 - Hands-free opens the microphone without a click on the microphone button, so the consent step (Task 12) must come before it: no auto-open until consent is given.
 - Browser speech synthesis runs on the device. Browser speech **recognition** is not used by default: support is uneven and some browsers send audio to the vendor's servers. Treat that as unverified until checked (open items).
 - The measurement script uses synthetic sentences only, saves no audio, and never writes the API key.
@@ -558,7 +622,8 @@ All eight numbers are in `DEFAULT_ACTIVITY_OPTIONS` (`calibrationMs`, `minThresh
 | 7 | `useSpeech` hook and `GET …/voice/config` — **done** | Browser-first speaking; calls `/speak` only when the server uses Orpheus, and falls back to the browser voice on any error |
 | 8 | Voice controls in `InterviewChat` — **done** | Microphone, editable transcript before sending, "Read questions aloud", Listen and Play buttons |
 | 9 | Hands-free / voice activity detection — **done** | Browser-side detection, no library; the candidate still presses Send |
-| 10–11 | Delivery metrics and feedback card | Transcript only; audio is not kept |
+| 10 | Delivery metrics — **done** | Numbers from word times (pace, filler words, long pauses); only numbers are kept, never audio or text |
+| 11 | Feedback card | Shows the `delivery` report that `/feedback` already returns |
 | 12 | Privacy and consent | Privacy section above |
 | 13 | Accessibility and language | English only first |
 | 14–15 | Unit tests, cross-browser QA | — |
@@ -618,7 +683,7 @@ Each full run spends about 550 of the 3,600 daily Orpheus tokens, so do not run 
 12. **Real microphones.** The hook is tested with fakes only. Check it with a real microphone as soon as Task 8 adds the button, then in Chrome, Firefox, Safari and Edge in Task 15: the format that each browser really records, the size of a 120 s recording (expected to be well under the 10 MiB limit, not measured), that the recording light goes off, and what each browser does when the microphone is blocked.
 13. **Maximum length on the client — done in Task 8.** `useVoiceRecorder` uses 120 s unless told otherwise. `GET …/voice/config` (Task 7) now gives the server's `VOICE_MAX_RECORDING_SECONDS`; **Task 8 must pass it to `useVoiceRecorder`** (and hide the microphone when it is 0), or the server answers `too_long` after a change. *Resolved:* the screen passes `max_recording_seconds` to the recorder and hides the microphone when it is 0 or voice is off.
 14. **Secure context.** The microphone works only on https or localhost. Opening the dev server by its network address (for example from a phone on the same Wi-Fi) shows `unsupported`. Use localhost, or serve https.
-15. **Frontend tests in CI.** The frontend job runs `tsc --noEmit` and ESLint but not `npm test`. Add it once the voice hooks have more tests (the frontend suite now has about 1,190 tests, about 800 of them for voice).
+15. **Frontend tests in CI.** The frontend job runs `tsc --noEmit` and ESLint but not `npm test`. Add it once the voice hooks have more tests (the frontend suite now has about 1,250 tests, about 800 of them for voice).
 16. **Real browser voices.** `useSpeech` is tested with fakes only. Check in Chrome, Firefox, Safari and Edge (Task 8 for a first look, Task 15 for all): which voice `pickVoice` chooses on each system (macOS, Windows, Android, iOS), whether Chrome really stops a long utterance after about 15 s (the 160-character pieces are meant to keep clear of it), whether the 8 s start and the 0.4 s per character watch times are right for slow network voices, and what a browser does when two pages speak at once.
 17. **Autoplay.** Which browsers refuse the browser voice, or a clip whose `play()` comes after the network wait, before any click. The hook only reports `blocked`; whether the Play button appears at the right moment is checked in Task 8. *Task 8:* the screen shows the notice with a Play button when `blocked` is set, and reads a waiting question once on opening; check in each browser (Task 15) that the Play button appears when the browser refuses.
 18. **Orpheus in the app.** The Orpheus path of `useSpeech` needs one real `/speak` run (open item 1, with `VOICE_TTS_PROVIDER=orpheus`). Check that a clip plays, that a second reading makes no request, and how often the 15 s wait is hit: a question of three chunks may take about 4 s, but the real latency under load is not measured.
@@ -639,6 +704,14 @@ Each full run spends about 550 of the 3,600 daily Orpheus tokens, so do not run 
 33. **The microphone is not reopened after "nobody spoke".** Deliberate, so the page does not keep listening to an empty room; the candidate clicks it again.
 34. **Real timing of the 300 ms pause** (and echo of the end of the question into the microphone on speakers) is not measured; the recorder asks for echo cancellation, but a loud speaker and a close microphone could still catch the last word of the question. Check with speakers in Task 15.
 
+35. **Delivery thresholds are first guesses.** 10 words and 5 s for a pace, 400 wpm as a fault, 1.5 s for a long pause and the filler list were set from reasoning and made-up word times, not from real answers. Calibrate on real recordings in Task 16 (the golden set), and check how Whisper's word times behave on pauses, on fast speech and on a noisy room.
+36. **The filler counts are a lower bound.** Whisper often leaves out um and uh when it writes the text. Check on real speech how many are missing; the feedback card (Task 11) must say that the number is at least that many, not exactly that many.
+37. **English only.** The filler list, the "you know" and "I mean" rules and the Whisper language hint are English. Another language would need its own list (Task 13 covers language).
+38. **A spoken answer needs a valid clip id.** If the word times or Redis fail, the answer is treated as typed and the evaluator gets no "spoken" note, so a misheard technical term could cost a point. Rare, and fail-open on purpose; watch for it in the logs after real use.
+39. **A mixed answer measures only the spoken part.** A candidate who types most of an answer and speaks one sentence gets numbers for that sentence. The card does not show a word count (it would not help the candidate), so a very short spoken part is simply not given a pace (under 10 words or 5 s).
+40. **Redis eviction.** A measurement waits in Redis for up to 2 hours. With `maxmemory` eviction (open item 10) it can be lost before the answer is sent; the answer is then simply not measured.
+41. **Delivery is not shown to a recruiter.** `/feedback` returns it to the candidate. Whether a recruiter may see it (it could be read as a judgement of the person) is a product decision for Task 12.
+
 ## Sources (read 2026-11-25)
 
 - Groq speech to text: <https://console.groq.com/docs/speech-to-text>
@@ -652,6 +725,7 @@ Each full run spends about 550 of the 3,600 daily Orpheus tokens, so do not run 
 - 2026-11-25: Measured numbers added. Orpheus costs one token per character, and half its clips were nearly silent; the Orpheus terms must be accepted in the Groq console before first use (done for this organisation).
 - 2026-11-26: Task 2 added the quota and cost guard (`voice_quota_service.py`) and the `VOICE_*` quota settings.
 - 2026-11-26: Task 3 added the speech-to-text client (`speech_service.py`) with the silence and filler filter. Checked against real Groq output for the four saved clips: audio length is the longer of the last segment's end and the declared length; a refused recording carries its length so quota is adjusted, not released.
+- 2026-12-15: Task 10 added delivery metrics: `delivery_metrics.py` (pace, filler words and long pauses from Whisper word times), `DeliveryStore` (numbers only, in Redis for 2 hours), `delivery_report.py`, `clip_id` from `/transcribe`, `voice_clips` on `/respond`, the `InterviewSession.delivery` column (migration `7a3d9f2b6c18`), `delivery` in `/feedback`, the "spoken" note for the evaluator (content only, no timing), and on the frontend `clip_id` through `useVoiceAnswer` and `InterviewChat` and the new types in `api.ts`. The feedback card is Task 11.
 - 2026-12-02: Task 9 added hands-free answers and voice-activity detection: `voiceActivity.ts` (the rules), `useAudioLevel.ts` (Web Audio measuring and the volume meter), the `stream` and new constraints in `useVoiceRecorder`, the `handsFree` option in `useVoiceAnswer`, the "Hands-free answers" switch and meter in `VoiceControls`, `voice.handsFree` in `useVoiceSettings`, and the wiring in `InterviewChat.tsx` (the microphone opens 300 ms after a question has been read, only for the waiting question, and never sends by itself). No backend change. A hands-free recording uses about 2 s more Whisper quota per answer. Task 12 must gate the auto-open.
 - 2026-12-01: Task 8 put voice on the interview screen: `useVoiceSettings`, `voiceMessages`, `useVoiceAnswer` and `VoiceControls` in `frontend/src/voice/`, `candidateAPI.transcribeAnswer`, and the changes to `InterviewChat.tsx`. A microphone under the answer box records, sends the recording to `/transcribe` and adds the words to the answer box to be edited and sent as usual; "Read questions aloud" (off by default, remembered in the browser) reads each new question, a Listen button reads any question again, and a line says when the browser needs a click (with a Play button) or the browser voice was used instead. The microphone is hidden when the server has voice off or speech to text off (`max_recording_seconds` 0), and every voice control is hidden when the settings cannot be loaded. Sending an answer cancels a recording or transcript still under way. The backend got four CORS tests for the browser's preflight of a recording.
 - 2026-11-30: Task 7 added `useSpeech` and `speechSupport` in `frontend/src/voice/`, the voice calls of the API client (`getVoiceConfig`, `speakQuestion`), `voiceError` in `shared/errors.ts`, and `GET /api/candidate/voice/config` on the backend (`{enabled, tts_provider, max_recording_seconds}`), so the app can tell whether the server uses Orpheus and how long a recording may be. The browser voice is the default, in pieces of at most 160 characters; the Orpheus clip falls back to the browser voice on any error or after 15 s; a browser that wants a click first sets `blocked` instead of falling back; clips are kept in memory (8 at most) and released when the screen closes. The browser and Orpheus voices clean and split text by the same rules as the server.

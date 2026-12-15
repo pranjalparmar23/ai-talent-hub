@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import toast from 'react-hot-toast'
 import { ArrowLeft, ArrowRight, Loader2, Send } from 'lucide-react'
-import { candidateAPI, type InterviewMessage } from '../services/api'
+import { candidateAPI, MAX_VOICE_CLIPS, type InterviewMessage } from '../services/api'
 import { errorMessage, errorStatus } from '../shared/errors'
 import { Notice, SourceList } from '../shared/Sources'
 import { readOpening, type OpeningMaterial } from '../shared/sourceHelpers'
@@ -62,6 +62,14 @@ export default function InterviewChat() {
     draftRef.current = draft
   })
   const canListen = voice.enabled && speech.supported
+  // The server's names for the recordings in the answer box (clip_id from /transcribe),
+  // oldest first. They go back with the answer, so the server can attach the delivery
+  // numbers (Phase 8, task 10). A ref, because only the send button reads them.
+  const clips = useRef<string[]>([])
+  // Another interview is another answer: its clips are never sent for this one.
+  useEffect(() => {
+    clips.current = []
+  }, [sessionId])
 
   // Hands-free: once a question has been read, the microphone opens by itself. Only the
   // latest reading may do it, so every read, every stop and every click that takes the
@@ -205,7 +213,11 @@ export default function InterviewChat() {
   }
 
   /** The words from a recording join what is already in the answer box, to be edited. */
-  const addSpokenText = useCallback((text: string) => {
+  const addSpokenText = useCallback((text: string, clipId: string | null) => {
+    if (clipId !== null) {
+      // The server takes at most MAX_VOICE_CLIPS for one answer; the oldest go first.
+      clips.current = [...clips.current, clipId].slice(-MAX_VOICE_CLIPS)
+    }
     const current = draftRef.current
     const joined = current.trim() === '' ? text : `${current.trimEnd()} ${text}`
     if (joined.length > DRAFT_LIMIT) {
@@ -258,12 +270,17 @@ export default function InterviewChat() {
     // answer, not the next one.
     answerVoice.clearError()
 
+    // The recordings belong to this answer only. They are taken now, like the draft, and
+    // given back below if the answer does not go through.
+    const clipIds = clips.current
+    clips.current = []
+
     setSending(true)
     setDraft('')
     setMessages((m) => [...m, { role: 'candidate', content: text }])
 
     try {
-      const { data } = await candidateAPI.respondToInterview(sessionId, text)
+      const { data } = await candidateAPI.respondToInterview(sessionId, text, clipIds)
       readNext.current = true
       setMessages((m) => [...m, { role: 'interviewer', content: data.question }])
       setMeta((prev) =>
@@ -280,6 +297,8 @@ export default function InterviewChat() {
       // Roll back the optimistic message and give the answer back to the user.
       setMessages((m) => m.slice(0, -1))
       setDraft(text)
+      // Only if nothing has been recorded since: those clips are newer and are already kept.
+      if (clips.current.length === 0) clips.current = clipIds
       if (errorStatus(err) === 409) {
         toast.error('This interview is already finished')
         void load()
@@ -421,7 +440,12 @@ export default function InterviewChat() {
                 <textarea
                   ref={textareaRef}
                   value={draft}
-                  onChange={(e) => setDraft(e.target.value)}
+                  onChange={(e) => {
+                    // An emptied box starts a new answer: the recordings that were in it
+                    // are not part of what is typed next.
+                    if (e.target.value.trim() === '') clips.current = []
+                    setDraft(e.target.value)
+                  }}
                   onKeyDown={handleKeyDown}
                   disabled={sending}
                   rows={3}

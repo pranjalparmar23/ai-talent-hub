@@ -2,7 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import type { AxiosResponse } from 'axios'
 import toast from 'react-hot-toast'
-import { MemoryRouter, Route, Routes } from 'react-router-dom'
+import { Link, MemoryRouter, Route, Routes } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   candidateAPI,
@@ -134,6 +134,8 @@ type Setup = {
   handsFree?: boolean
   /** The settings answer only when the test calls `releaseConfig()`: slower than the interview. */
   holdConfig?: boolean
+  /** A link to another interview is shown, to try leaving this one. */
+  otherInterview?: boolean
 }
 
 let releaseConfig: () => void = () => {}
@@ -144,6 +146,7 @@ async function open({
   remembered,
   handsFree,
   holdConfig = false,
+  otherInterview = false,
 }: Setup = {}) {
   if (remembered !== undefined) localStorage.setItem(READ_ALOUD_KEY, remembered ? '1' : '0')
   if (handsFree !== undefined) localStorage.setItem(HANDS_FREE_KEY, handsFree ? '1' : '0')
@@ -159,6 +162,7 @@ async function open({
 
   const view = render(
     <MemoryRouter initialEntries={[`/candidate/interview/${SESSION}`]} future={ROUTER_FUTURE}>
+      {otherInterview && <Link to="/candidate/interview/s2">Other interview</Link>}
       <Routes>
         <Route path="/candidate/interview/:sessionId" element={<InterviewChat />} />
         <Route path="/candidate/interview" element={<p>Interview setup page</p>} />
@@ -225,7 +229,7 @@ describe('typing an answer', () => {
     fireEvent.click(send())
 
     expect(await screen.findByText(QUESTION_2)).toBeTruthy()
-    expect(respond).toHaveBeenCalledWith(SESSION, 'I rolled back the deploy.')
+    expect(respond).toHaveBeenCalledWith(SESSION, 'I rolled back the deploy.', [])
     expect(screen.getByText('I rolled back the deploy.')).toBeTruthy()
     expect(box().value).toBe('')
   })
@@ -679,7 +683,7 @@ describe('speaking an answer', () => {
   it('puts the words in the empty answer box and moves the cursor there', async () => {
     await open()
 
-    act(() => av.options!.onText('I rolled back the deploy.'))
+    act(() => av.options!.onText('I rolled back the deploy.', null))
 
     expect(box().value).toBe('I rolled back the deploy.')
     expect(document.activeElement).toBe(box())
@@ -689,7 +693,7 @@ describe('speaking an answer', () => {
     await open()
     type('First I looked at the logs. ')
 
-    act(() => av.options!.onText('Then I rolled back.'))
+    act(() => av.options!.onText('Then I rolled back.', null))
 
     expect(box().value).toBe('First I looked at the logs. Then I rolled back.')
   })
@@ -697,8 +701,8 @@ describe('speaking an answer', () => {
   it('adds a second recording after the first', async () => {
     await open()
 
-    act(() => av.options!.onText('One.'))
-    act(() => av.options!.onText('Two.'))
+    act(() => av.options!.onText('One.', null))
+    act(() => av.options!.onText('Two.', null))
 
     expect(box().value).toBe('One. Two.')
   })
@@ -707,7 +711,7 @@ describe('speaking an answer', () => {
     const respond = vi.spyOn(candidateAPI, 'respondToInterview')
     await open()
 
-    act(() => av.options!.onText('I rolled back the deploy.'))
+    act(() => av.options!.onText('I rolled back the deploy.', null))
 
     expect(respond).not.toHaveBeenCalled()
   })
@@ -716,7 +720,7 @@ describe('speaking an answer', () => {
     await open()
     type('x'.repeat(3990))
 
-    act(() => av.options!.onText('y'.repeat(50)))
+    act(() => av.options!.onText('y'.repeat(50), null))
 
     expect(box().value).toHaveLength(4000)
     expect(toast).toHaveBeenCalledTimes(1)
@@ -727,7 +731,7 @@ describe('speaking an answer', () => {
     await open()
     type('x'.repeat(3990))
 
-    act(() => av.options!.onText('y'.repeat(9)))
+    act(() => av.options!.onText('y'.repeat(9), null))
 
     expect(box().value).toHaveLength(4000)
     expect(toast).not.toHaveBeenCalled()
@@ -736,13 +740,13 @@ describe('speaking an answer', () => {
   it('lets the answer be sent after the words were edited', async () => {
     const respond = vi.spyOn(candidateAPI, 'respondToInterview').mockResolvedValue(reply())
     await open()
-    act(() => av.options!.onText('I rolled back the deploy.'))
+    act(() => av.options!.onText('I rolled back the deploy.', null))
 
     type('I rolled back the bad deploy.')
     fireEvent.click(send())
 
     await screen.findByText(QUESTION_2)
-    expect(respond).toHaveBeenCalledWith(SESSION, 'I rolled back the bad deploy.')
+    expect(respond).toHaveBeenCalledWith(SESSION, 'I rolled back the bad deploy.', [])
   })
 
   it('throws the recording away when the answer is sent while recording', async () => {
@@ -834,6 +838,201 @@ const started = (times = 1) => waitFor(() => expect(av.start).toHaveBeenCalledTi
 async function endReading() {
   await act(async () => finishReading())
 }
+
+// ── Sending the recordings with the answer (Phase 8, task 10) ─────────────────
+
+describe('sending the recordings with the answer', () => {
+  const CLIP_A = '0123456789abcdef0123456789abcdef'
+  const CLIP_B = 'fedcba9876543210fedcba9876543210'
+  const CLIP_C = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+
+  const say = (text: string, clip: string | null) => act(() => av.options!.onText(text, clip))
+  const sendAnswer = async () => {
+    fireEvent.click(send())
+    await screen.findByText(QUESTION_2)
+  }
+
+  it('sends the clip id of a spoken answer', async () => {
+    const respond = vi.spyOn(candidateAPI, 'respondToInterview').mockResolvedValue(reply())
+    await open()
+    say('I rolled back the deploy.', CLIP_A)
+
+    await sendAnswer()
+
+    expect(respond).toHaveBeenCalledWith(SESSION, 'I rolled back the deploy.', [CLIP_A])
+  })
+
+  it('sends every recording that is in the answer, oldest first', async () => {
+    const respond = vi.spyOn(candidateAPI, 'respondToInterview').mockResolvedValue(reply())
+    await open()
+    say('One.', CLIP_A)
+    say('Two.', CLIP_B)
+
+    await sendAnswer()
+
+    expect(respond).toHaveBeenCalledWith(SESSION, 'One. Two.', [CLIP_A, CLIP_B])
+  })
+
+  it('sends no clip for an answer that was typed', async () => {
+    const respond = vi.spyOn(candidateAPI, 'respondToInterview').mockResolvedValue(reply())
+    await open()
+    type('Typed only.')
+
+    await sendAnswer()
+
+    expect(respond).toHaveBeenCalledWith(SESSION, 'Typed only.', [])
+  })
+
+  it('does not send a clip the server did not name', async () => {
+    const respond = vi.spyOn(candidateAPI, 'respondToInterview').mockResolvedValue(reply())
+    await open()
+    say('One.', null)
+    say('Two.', CLIP_B)
+
+    await sendAnswer()
+
+    expect(respond).toHaveBeenCalledWith(SESSION, 'One. Two.', [CLIP_B])
+  })
+
+  it('sends spoken and edited words with the clip of the part that was spoken', async () => {
+    const respond = vi.spyOn(candidateAPI, 'respondToInterview').mockResolvedValue(reply())
+    await open()
+    type('I typed this first. ')
+    say('Then I said this.', CLIP_A)
+    type('I typed this first. Then I said this, edited.')
+
+    await sendAnswer()
+
+    expect(respond).toHaveBeenCalledWith(
+      SESSION,
+      'I typed this first. Then I said this, edited.',
+      [CLIP_A],
+    )
+  })
+
+  it('does not send the clips of one answer with the next', async () => {
+    const respond = vi.spyOn(candidateAPI, 'respondToInterview').mockResolvedValue(reply())
+    await open()
+    say('First answer.', CLIP_A)
+    await sendAnswer()
+
+    type('Second answer, typed.')
+    fireEvent.click(send())
+    await waitFor(() => expect(respond).toHaveBeenCalledTimes(2))
+
+    expect(respond.mock.calls[0]).toEqual([SESSION, 'First answer.', [CLIP_A]])
+    expect(respond.mock.calls[1]).toEqual([SESSION, 'Second answer, typed.', []])
+  })
+
+  it('forgets the clips when the answer box is emptied', async () => {
+    const respond = vi.spyOn(candidateAPI, 'respondToInterview').mockResolvedValue(reply())
+    await open()
+    say('Words I will delete.', CLIP_A)
+
+    type('')
+    type('A fresh typed answer.')
+    await sendAnswer()
+
+    expect(respond).toHaveBeenCalledWith(SESSION, 'A fresh typed answer.', [])
+  })
+
+  it('forgets the clips when the box holds only spaces', async () => {
+    const respond = vi.spyOn(candidateAPI, 'respondToInterview').mockResolvedValue(reply())
+    await open()
+    say('Words I will delete.', CLIP_A)
+
+    type('   ')
+    type('A fresh typed answer.')
+    await sendAnswer()
+
+    expect(respond).toHaveBeenCalledWith(SESSION, 'A fresh typed answer.', [])
+  })
+
+  it('keeps the clips while the words are only edited', async () => {
+    const respond = vi.spyOn(candidateAPI, 'respondToInterview').mockResolvedValue(reply())
+    await open()
+    say('Words to trim.', CLIP_A)
+
+    type('Words.')
+    await sendAnswer()
+
+    expect(respond).toHaveBeenCalledWith(SESSION, 'Words.', [CLIP_A])
+  })
+
+  it('keeps the newest ten clips when more were recorded', async () => {
+    const respond = vi.spyOn(candidateAPI, 'respondToInterview').mockResolvedValue(reply())
+    await open()
+    const ids = Array.from({ length: 12 }, (_, i) => String(i).padStart(32, '0'))
+    ids.forEach((id, i) => say(`w${i}.`, id))
+
+    await sendAnswer()
+
+    expect(respond.mock.calls[0]![2]).toEqual(ids.slice(2))
+  })
+
+  it('sends exactly ten clips when there are ten', async () => {
+    const respond = vi.spyOn(candidateAPI, 'respondToInterview').mockResolvedValue(reply())
+    await open()
+    const ids = Array.from({ length: 10 }, (_, i) => String(i).padStart(32, '0'))
+    ids.forEach((id, i) => say(`w${i}.`, id))
+
+    await sendAnswer()
+
+    expect(respond.mock.calls[0]![2]).toEqual(ids)
+  })
+
+  it('gives the clips back with the words when the answer is not sent', async () => {
+    const respond = vi
+      .spyOn(candidateAPI, 'respondToInterview')
+      .mockRejectedValueOnce(new Error('down'))
+      .mockResolvedValue(reply())
+    await open()
+    say('I rolled back.', CLIP_A)
+
+    fireEvent.click(send())
+    await waitFor(() => expect(box().value).toBe('I rolled back.'))
+    fireEvent.click(send())
+    await screen.findByText(QUESTION_2)
+
+    expect(respond.mock.calls[0]![2]).toEqual([CLIP_A])
+    expect(respond.mock.calls[1]).toEqual([SESSION, 'I rolled back.', [CLIP_A]])
+  })
+
+  it('does not put old clips back over a newer one', async () => {
+    let fail: (error: Error) => void = () => {}
+    const respond = vi
+      .spyOn(candidateAPI, 'respondToInterview')
+      .mockImplementationOnce(() => new Promise((_, reject) => (fail = reject)))
+      .mockResolvedValue(reply())
+    await open()
+    say('Old words.', CLIP_A)
+    fireEvent.click(send())
+    await waitFor(() => expect(respond).toHaveBeenCalledTimes(1))
+
+    // A recording that was on its way lands while the answer is being sent.
+    say('Newer words.', CLIP_C)
+    await act(async () => fail(new Error('down')))
+    await waitFor(() => expect(send().disabled).toBe(false))
+    fireEvent.click(send())
+    await screen.findByText(QUESTION_2)
+
+    expect(respond.mock.calls[1]![2]).toEqual([CLIP_C])
+  })
+
+  it('does not carry the clips into another interview', async () => {
+    const respond = vi.spyOn(candidateAPI, 'respondToInterview').mockResolvedValue(reply())
+    await open({ otherInterview: true })
+    say('Words from the first interview.', CLIP_A)
+
+    fireEvent.click(screen.getByRole('link', { name: 'Other interview' }))
+    await waitFor(() => expect(candidateAPI.getInterviewSession).toHaveBeenCalledWith('s2'))
+    await act(async () => {})
+    type('Typed in the second interview.')
+    await sendAnswer()
+
+    expect(respond).toHaveBeenCalledWith('s2', 'Typed in the second interview.', [])
+  })
+})
 
 describe('hands-free: the switch', () => {
   it('is shown with the microphone, off', async () => {
