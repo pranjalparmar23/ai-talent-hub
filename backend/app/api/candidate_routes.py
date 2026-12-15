@@ -219,7 +219,7 @@ async def respond_to_interview(
     interview_service: InterviewService = Depends(InterviewService),
 ):
     return await interview_service.process_response(
-        session_id, body.response, current_user["id"]
+        session_id, body.response, current_user["id"], body.voice_clips
     )
 
 

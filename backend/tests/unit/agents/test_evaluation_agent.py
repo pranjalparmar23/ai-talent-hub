@@ -4,6 +4,8 @@ Focus:
   - overall_score is computed in code, never trusted from the LLM
   - scores are clamped to 0-10; missing dimensions are filled sensibly
   - every failure mode returns the fallback shape (never raises)
+  - spoken answers (Phase 8): marked in the transcript, with a note that the text came
+    from speech recognition, and no number about how they sounded
 """
 
 import pytest
@@ -12,6 +14,7 @@ from app.agents.shared.evaluation_agent import (
     DIMENSIONS,
     EvaluationAgent,
 )
+from app.llm.prompts.evaluation_prompts import SPOKEN_ANSWERS_NOTE
 from tests.unit.agents._fakes import FakeChain, FakeMsg
 
 HISTORY = [
@@ -205,3 +208,210 @@ class TestFallback:
         agent.chain = chain
         await agent.evaluate_interview([])
         assert chain.calls[0]["history"] == "(empty transcript)"
+
+
+GOOD = FakeMsg(
+    '{"communication": 5, "technical_knowledge": 5,'
+    ' "problem_solving": 5, "confidence": 5}'
+)
+THREE_ANSWERS = [
+    {"role": "ai", "content": "Q1?"},
+    {"role": "human", "content": "first answer"},
+    {"role": "ai", "content": "Q2?"},
+    {"role": "human", "content": "second answer"},
+    {"role": "ai", "content": "Q3?"},
+    {"role": "human", "content": "third answer"},
+]
+
+
+def lines(sent: dict) -> list[str]:
+    return sent["history"].split("\n")
+
+
+def rendered(agent, sent: dict) -> str:
+    """The prompt as the model would receive it."""
+    return agent.prompt.format_messages(**sent)[0].content
+
+
+class TestSpokenAnswers:
+    @pytest.mark.asyncio
+    async def test_a_spoken_answer_is_marked_in_the_transcript(self, agent):
+        agent.chain = chain = FakeChain(response=GOOD)
+
+        await agent.evaluate_interview(THREE_ANSWERS, spoken_answers=[2])
+
+        assert lines(chain.calls[0]) == [
+            "Interviewer: Q1?",
+            "Candidate: first answer",
+            "Interviewer: Q2?",
+            "Candidate (spoken): second answer",
+            "Interviewer: Q3?",
+            "Candidate: third answer",
+        ]
+
+    @pytest.mark.asyncio
+    async def test_several_spoken_answers_are_marked(self, agent):
+        agent.chain = chain = FakeChain(response=GOOD)
+
+        await agent.evaluate_interview(THREE_ANSWERS, spoken_answers={1, 3})
+
+        marked = [line for line in lines(chain.calls[0]) if "(spoken)" in line]
+        assert marked == [
+            "Candidate (spoken): first answer",
+            "Candidate (spoken): third answer",
+        ]
+
+    @pytest.mark.asyncio
+    async def test_the_interviewer_is_never_marked(self, agent):
+        agent.chain = chain = FakeChain(response=GOOD)
+
+        await agent.evaluate_interview(THREE_ANSWERS, spoken_answers=[1, 2, 3])
+
+        assert all(
+            "(spoken)" not in line
+            for line in lines(chain.calls[0])
+            if line.startswith("Interviewer")
+        )
+
+    @pytest.mark.asyncio
+    async def test_the_prompt_gets_the_note_when_an_answer_was_spoken(self, agent):
+        agent.chain = chain = FakeChain(response=GOOD)
+
+        await agent.evaluate_interview(THREE_ANSWERS, spoken_answers=[1])
+
+        assert chain.calls[0]["spoken_note"] == SPOKEN_ANSWERS_NOTE
+
+    @pytest.mark.asyncio
+    async def test_a_typed_interview_gets_no_note(self, agent):
+        agent.chain = chain = FakeChain(response=GOOD)
+
+        await agent.evaluate_interview(THREE_ANSWERS)
+
+        assert chain.calls[0]["spoken_note"] == ""
+        assert "(spoken)" not in chain.calls[0]["history"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("numbers", [[0], [4], [-1], [99], []])
+    async def test_numbers_that_are_not_answers_are_ignored(self, agent, numbers):
+        agent.chain = chain = FakeChain(response=GOOD)
+
+        await agent.evaluate_interview(THREE_ANSWERS, spoken_answers=numbers)
+
+        assert chain.calls[0]["spoken_note"] == ""
+        assert "(spoken)" not in chain.calls[0]["history"]
+
+    @pytest.mark.asyncio
+    async def test_scoring_still_works_for_a_spoken_interview(self, agent):
+        agent.chain = FakeChain(response=GOOD)
+
+        result = await agent.evaluate_interview(THREE_ANSWERS, spoken_answers=[1])
+
+        assert result["overall_score"] == 5.0
+        assert "_parse_error" not in result
+
+    @pytest.mark.asyncio
+    async def test_spoken_answers_can_be_any_collection(self, agent):
+        agent.chain = chain = FakeChain(response=GOOD)
+
+        await agent.evaluate_interview(THREE_ANSWERS, spoken_answers=(2,))
+        await agent.evaluate_interview(THREE_ANSWERS, spoken_answers=frozenset({2}))
+
+        assert lines(chain.calls[0]) == lines(chain.calls[1])
+
+
+class TestSpokenNote:
+    def test_it_says_what_to_ignore(self):
+        assert '"Candidate (spoken)"' in SPOKEN_ANSWERS_NOTE
+        for word in ("misheard", "misspelt", "filler", "um, uh"):
+            assert word in SPOKEN_ANSWERS_NOTE
+
+    def test_it_tells_the_model_to_judge_content_only(self):
+        assert "Do not lower any score" in SPOKEN_ANSWERS_NOTE
+        assert "Judge only the content" in SPOKEN_ANSWERS_NOTE
+
+    def test_it_holds_no_number_and_no_timing(self):
+        assert not any(ch.isdigit() for ch in SPOKEN_ANSWERS_NOTE)
+        for word in ("wpm", "seconds", "per minute", "words a minute"):
+            assert word not in SPOKEN_ANSWERS_NOTE
+
+    def test_it_has_no_braces_that_the_template_could_mistake_for_a_field(self):
+        assert "{" not in SPOKEN_ANSWERS_NOTE
+        assert "}" not in SPOKEN_ANSWERS_NOTE
+
+
+class TestPromptText:
+    """What the model is given, once the template has been filled in."""
+
+    @pytest.mark.asyncio
+    async def test_a_typed_interview_gets_the_prompt_it_always_had(self, agent):
+        agent.chain = chain = FakeChain(response=GOOD)
+        await agent.evaluate_interview(HISTORY, company="Amazon", role="SDE II")
+
+        text = rendered(agent, chain.calls[0])
+
+        assert (
+            "Candidate: I fixed a race condition in our queue consumer.\n\nScore"
+            in text
+        )
+        assert "\n\n\n" not in text
+        assert "Note:" not in text
+
+    @pytest.mark.asyncio
+    async def test_the_note_sits_between_the_transcript_and_the_instructions(
+        self, agent
+    ):
+        agent.chain = chain = FakeChain(response=GOOD)
+        await agent.evaluate_interview(THREE_ANSWERS, spoken_answers=[1])
+
+        text = rendered(agent, chain.calls[0])
+
+        transcript = text.index("Candidate: third answer")
+        note = text.index("Note: answers marked")
+        instructions = text.index("Score the CANDIDATE")
+        assert transcript < note < instructions
+        assert "Candidate: third answer\n\nNote:" in text
+        assert "say.\n\nScore the CANDIDATE" in text
+        assert "\n\n\n" not in text
+
+    @pytest.mark.asyncio
+    async def test_a_candidate_cannot_fill_the_note_in_with_braces(self, agent):
+        agent.chain = chain = FakeChain(response=GOOD)
+        history = [
+            {"role": "ai", "content": "Q?"},
+            {"role": "human", "content": "use {spoken_note} and {history}"},
+        ]
+        await agent.evaluate_interview(history, spoken_answers=[1])
+
+        text = rendered(agent, chain.calls[0])
+
+        assert "use {spoken_note} and {history}" in text
+
+
+class TestAnswersAreTheCandidatesMessages:
+    @pytest.mark.asyncio
+    async def test_a_question_waiting_for_its_answer_is_not_an_answer(self, agent):
+        history = [
+            {"role": "ai", "content": "Q1?"},
+            {"role": "human", "content": "first answer"},
+            {"role": "ai", "content": "Q2?"},
+        ]
+        agent.chain = chain = FakeChain(response=GOOD)
+
+        await agent.evaluate_interview(history, spoken_answers=[2])
+
+        assert chain.calls[0]["spoken_note"] == ""
+        assert "(spoken)" not in chain.calls[0]["history"]
+
+    @pytest.mark.asyncio
+    async def test_the_answer_before_it_can_still_be_marked(self, agent):
+        history = [
+            {"role": "ai", "content": "Q1?"},
+            {"role": "human", "content": "first answer"},
+            {"role": "ai", "content": "Q2?"},
+        ]
+        agent.chain = chain = FakeChain(response=GOOD)
+
+        await agent.evaluate_interview(history, spoken_answers=[1, 2])
+
+        assert "Candidate (spoken): first answer" in chain.calls[0]["history"]
+        assert chain.calls[0]["spoken_note"] == SPOKEN_ANSWERS_NOTE

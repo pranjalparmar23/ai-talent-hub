@@ -1,7 +1,7 @@
 """Pydantic request/response schemas — one source of truth for API shapes."""
 
 from datetime import datetime
-from typing import Any, List, Literal, Optional
+from typing import Annotated, Any, Dict, List, Literal, Optional
 import uuid
 
 from pydantic import BaseModel, EmailStr, Field, field_validator
@@ -269,6 +269,13 @@ class InterviewStartResponse(BaseModel):
 
 class InterviewRespondRequest(BaseModel):
     response: str = Field(min_length=1, max_length=4000)
+    # The `clip_id`s that /transcribe gave for the recordings this answer was spoken
+    # in. The server looks up the delivery numbers (pace, fillers, pauses) they name.
+    # Left out for a typed answer. Ids that are unknown, used or from another
+    # interview are ignored, so a stale id never stops an answer from being sent.
+    voice_clips: List[Annotated[str, Field(max_length=64)]] = Field(
+        default_factory=list, max_length=10
+    )
 
 
 class InterviewRespondResponse(BaseModel):
@@ -300,6 +307,37 @@ class InterviewSessionResponse(BaseModel):
     notice: Optional[str] = None
 
 
+class DeliveryNumbers(BaseModel):
+    """How one spoken answer, or all of them together, was delivered."""
+
+    words: int
+    speaking_seconds: float
+    # None when there is too little speech to say (under 10 words or 5 seconds).
+    pace_wpm: Optional[int] = None
+    # Filler words by name, for example {"um": 3, "you know": 1}. Whisper often leaves
+    # "um" and "uh" out, so these counts are a lower bound.
+    fillers: Dict[str, int] = Field(default_factory=dict)
+    filler_count: int = 0
+    filler_per_100: Optional[float] = None
+    # Gaps of at least 1.5 seconds between two words.
+    long_pauses: int = 0
+    longest_pause_seconds: Optional[float] = None
+
+
+class DeliveryAnswer(DeliveryNumbers):
+    # Which answer of the interview this is (1 is the first).
+    answer: int
+
+
+class DeliveryFeedback(BaseModel):
+    """Delivery numbers of the spoken answers. They are never part of any score."""
+
+    answers_spoken: int
+    answers_total: int
+    overall: DeliveryNumbers
+    per_answer: List[DeliveryAnswer] = Field(default_factory=list)
+
+
 class InterviewFeedbackResponse(BaseModel):
     scores: dict
     overall_score: float
@@ -307,6 +345,8 @@ class InterviewFeedbackResponse(BaseModel):
     improvements: List[str] = Field(default_factory=list)
     summary: Optional[str] = None
     parse_error: bool = False
+    # None when no answer was spoken (or the numbers could not be kept).
+    delivery: Optional[DeliveryFeedback] = None
 
 
 # ═════════════════════════════════════════════════════════════════════════════

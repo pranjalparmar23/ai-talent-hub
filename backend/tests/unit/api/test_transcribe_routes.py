@@ -38,9 +38,9 @@ from app.services.speech_service import (
 from app.services.voice_quota_service import VoiceLimits, VoiceQuotaService
 from app.services.voice_service import VoiceService
 from tests.unit.agents.test_memory_agent import FakeRedis as MemoryFakeRedis
-from tests.unit.services.test_interview_service import FakeInterviewer
+from tests.unit.services.test_delivery_store import StoreRedis
+from tests.unit.services.test_interview_service import FakeEvaluator, FakeInterviewer
 from tests.unit.services.test_voice_quota_service import FakeClock
-from tests.unit.services.test_voice_quota_service import FakeRedis as QuotaFakeRedis
 from tests.unit.services.test_voice_service import TEXT, FakeSpeech
 
 pytestmark = pytest.mark.asyncio
@@ -68,12 +68,17 @@ def candidate(user_id: str) -> dict:
 # ── Fixtures ──────────────────────────────────────────────────────────────────
 
 
-def _interview_service(monkeypatch) -> InterviewService:
+def _interview_service(monkeypatch, delivery_redis=None) -> InterviewService:
     """A real InterviewService whose storage lives in memory (the same fakes as
-    test_interview_service, so /start, /respond and GET all work)."""
+    test_interview_service, so /start, /respond, feedback and GET all work). Its
+    delivery store shares the fake Redis of the voice service, as the real ones share
+    one Redis (test_speak_routes uses this without one: it never speaks an answer)."""
     monkeypatch.setenv("GROQ_API_KEY", "test-key")
     service = InterviewService()
     service.interviewer = FakeInterviewer()
+    service.evaluator = FakeEvaluator()
+    if delivery_redis is not None:
+        service.delivery.client = delivery_redis
     redis = MemoryFakeRedis()
     service.memory_factory = lambda sid: MemoryAgent(sid, client=redis)
     rows: dict[uuid.UUID, dict] = {}
@@ -90,6 +95,7 @@ def _interview_service(monkeypatch) -> InterviewService:
             "feedback": None,
             "sources": list(sources or []),
             "notice": notice,
+            "delivery": [],
         }
 
     async def get_row(session_id, user_id):
@@ -104,15 +110,23 @@ def _interview_service(monkeypatch) -> InterviewService:
     async def save_history(session_id, history):
         rows[session_id]["history"] = list(history)
 
+    async def save_feedback(session_id, feedback):
+        rows[session_id]["feedback"] = feedback
+
+    async def save_delivery(session_id, entries):
+        rows[session_id]["delivery"] = list(entries)
+
     service._create_row = create_row
     service._get_row = get_row
     service._save_history = save_history
+    service._save_feedback = save_feedback
+    service._save_delivery = save_delivery
     return service
 
 
 @pytest.fixture
 def redis():
-    return QuotaFakeRedis(FakeClock())
+    return StoreRedis(FakeClock())
 
 
 @pytest.fixture
@@ -129,8 +143,8 @@ def voice(redis):
 
 
 @pytest.fixture
-def interviews(monkeypatch):
-    return _interview_service(monkeypatch)
+def interviews(monkeypatch, redis):
+    return _interview_service(monkeypatch, redis)
 
 
 @pytest_asyncio.fixture
@@ -333,6 +347,213 @@ class TestSuccess:
 
 
 # ── The test setup itself ─────────────────────────────────────────────────────
+
+
+async def record(client, session_id, voice, count: int = 20) -> str:
+    """Speak an answer: send a recording, and return the clip id /transcribe gives."""
+    with_words(voice, count)
+    response = await send(client, session_id, **{"X-Audio-Duration": "10"})
+    assert response.status_code == 200, response.text
+    clip_id = response.json()["clip_id"]
+    assert clip_id
+    return clip_id
+
+
+async def respond(client, session_id, clips=None, text="I would check the logs."):
+    body = {"response": text}
+    if clips is not None:
+        body["voice_clips"] = clips
+    return await client.post(
+        f"/api/candidate/interview/{session_id}/respond", json=body
+    )
+
+
+async def feedback(client, session_id) -> dict:
+    response = await client.get(f"/api/candidate/interview/{session_id}/feedback")
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+class TestDeliveryEndToEnd:
+    """Speak an answer, send it, read the feedback: through the real routes."""
+
+    async def test_a_spoken_answer_is_reported_in_the_feedback(
+        self, client, session_id, voice
+    ):
+        clip = await record(client, session_id, voice)
+
+        sent = await respond(client, session_id, [clip])
+        report = (await feedback(client, session_id))["delivery"]
+
+        assert sent.status_code == 200, sent.text
+        assert report["answers_spoken"] == 1
+        assert report["answers_total"] == 1
+        assert [a["answer"] for a in report["per_answer"]] == [1]
+        assert report["overall"]["words"] == 20
+        assert report["overall"]["pace_wpm"] == 122  # 20 words in 9.8 s
+        assert report["overall"]["fillers"] == {}
+        assert report["overall"]["long_pauses"] == 0
+
+    async def test_every_number_of_the_report_reaches_the_browser(
+        self, client, session_id, voice
+    ):
+        clip = await record(client, session_id, voice)
+        await respond(client, session_id, [clip])
+
+        report = (await feedback(client, session_id))["delivery"]
+
+        numbers = {
+            "words",
+            "speaking_seconds",
+            "pace_wpm",
+            "fillers",
+            "filler_count",
+            "filler_per_100",
+            "long_pauses",
+            "longest_pause_seconds",
+        }
+        assert set(report) == {
+            "answers_spoken",
+            "answers_total",
+            "overall",
+            "per_answer",
+        }
+        assert set(report["overall"]) == numbers
+        assert set(report["per_answer"][0]) == numbers | {"answer"}
+
+    async def test_a_typed_interview_has_no_delivery(self, client, session_id):
+        await respond(client, session_id)
+
+        body = await feedback(client, session_id)
+
+        assert "delivery" in body
+        assert body["delivery"] is None
+
+    async def test_the_answer_may_be_sent_without_voice_clips(self, client, session_id):
+        response = await respond(client, session_id)
+
+        assert response.status_code == 200, response.text
+
+    async def test_the_evaluator_is_told_which_answers_were_spoken(
+        self, client, session_id, voice, interviews
+    ):
+        await respond(client, session_id)  # typed
+        clip = await record(client, session_id, voice)
+        await respond(client, session_id, [clip])
+
+        await feedback(client, session_id)
+
+        assert interviews.evaluator.spoken_answers == [2]
+
+    async def test_a_recording_can_be_sent_only_once(self, client, session_id, voice):
+        clip = await record(client, session_id, voice)
+
+        await respond(client, session_id, [clip])
+        await respond(client, session_id, [clip])
+        report = (await feedback(client, session_id))["delivery"]
+
+        assert report["answers_spoken"] == 1
+        assert report["answers_total"] == 2
+
+    async def test_a_recording_of_another_interview_is_not_used(
+        self, client, session_id, voice
+    ):
+        clip = await record(client, session_id, voice)
+        other = (
+            await client.post("/api/candidate/interview/start", json=START)
+        ).json()["session_id"]
+
+        sent = await respond(client, other, [clip])
+
+        assert sent.status_code == 200, sent.text
+        assert (await feedback(client, other))["delivery"] is None
+
+    async def test_an_unknown_clip_id_does_not_stop_the_answer(
+        self, client, session_id
+    ):
+        response = await respond(client, session_id, ["f" * 32, "x"])
+
+        assert response.status_code == 200, response.text
+        assert (await feedback(client, session_id))["delivery"] is None
+
+    async def test_the_reply_to_an_answer_has_no_delivery_in_it(
+        self, client, session_id, voice
+    ):
+        clip = await record(client, session_id, voice)
+
+        body = (await respond(client, session_id, [clip])).json()
+
+        assert set(body) == {
+            "question",
+            "session_complete",
+            "question_number",
+            "max_questions",
+        }
+
+    async def test_the_session_view_has_no_delivery_in_it(
+        self, client, session_id, voice
+    ):
+        clip = await record(client, session_id, voice)
+        await respond(client, session_id, [clip])
+
+        body = (await client.get(f"/api/candidate/interview/{session_id}")).json()
+
+        assert "delivery" not in body
+        assert "speaking_seconds" not in str(body)
+
+    async def test_the_report_comes_back_with_the_cached_feedback(
+        self, client, session_id, voice, interviews
+    ):
+        clip = await record(client, session_id, voice)
+        await respond(client, session_id, [clip])
+
+        first = await feedback(client, session_id)
+        second = await feedback(client, session_id)
+
+        assert interviews.evaluator.calls == 1
+        assert second["delivery"] == first["delivery"]
+
+
+class TestVoiceClipsInTheBody:
+    async def test_ten_clips_are_accepted(self, client, session_id):
+        response = await respond(client, session_id, [f"{n:032x}" for n in range(10)])
+
+        assert response.status_code == 200, response.text
+
+    async def test_more_than_ten_are_refused(self, client, session_id):
+        response = await respond(client, session_id, [f"{n:032x}" for n in range(11)])
+
+        assert response.status_code == 422
+
+    async def test_an_id_longer_than_64_characters_is_refused(self, client, session_id):
+        assert (await respond(client, session_id, ["a" * 64])).status_code == 200
+        assert (await respond(client, session_id, ["a" * 65])).status_code == 422
+
+    @pytest.mark.parametrize("clips", ["abc", {"a": 1}, [1, 2], [None], 5])
+    async def test_something_that_is_not_a_list_of_text_is_refused(
+        self, client, session_id, clips
+    ):
+        response = await client.post(
+            f"/api/candidate/interview/{session_id}/respond",
+            json={"response": "answer", "voice_clips": clips},
+        )
+
+        assert response.status_code == 422
+
+    async def test_an_empty_list_is_the_same_as_none(self, client, session_id):
+        assert (await respond(client, session_id, [])).status_code == 200
+
+    async def test_a_refused_body_does_not_use_up_the_recording(
+        self, client, session_id, voice
+    ):
+        clip = await record(client, session_id, voice)
+
+        refused = await respond(client, session_id, [clip] + ["a" * 65])
+        sent = await respond(client, session_id, [clip])
+
+        assert refused.status_code == 422
+        assert sent.status_code == 200
+        assert (await feedback(client, session_id))["delivery"]["answers_spoken"] == 1
 
 
 class TestSetup:
@@ -781,6 +1002,23 @@ class TestOpenApi:
         fields = schema["components"]["schemas"]["TranscribeResponse"]
         assert "clip_id" in fields["properties"]
         assert "clip_id" not in fields.get("required", [])
+
+    async def test_the_page_lists_voice_clips_as_optional_with_a_limit_of_ten(
+        self, client
+    ):
+        schema = (await client.get("/openapi.json")).json()
+
+        body = schema["components"]["schemas"]["InterviewRespondRequest"]
+        assert "voice_clips" not in body.get("required", [])
+        assert body["properties"]["voice_clips"]["maxItems"] == 10
+        assert body["properties"]["voice_clips"]["items"]["maxLength"] == 64
+
+    async def test_the_page_lists_the_delivery_report_of_the_feedback(self, client):
+        schema = (await client.get("/openapi.json")).json()["components"]["schemas"]
+
+        assert "delivery" in schema["InterviewFeedbackResponse"]["properties"]
+        assert "delivery" not in schema["InterviewFeedbackResponse"].get("required", [])
+        assert {"DeliveryFeedback", "DeliveryNumbers", "DeliveryAnswer"} <= set(schema)
 
     async def test_errors_are_documented_with_the_error_model(self, operation):
         for code in ("404", "422", "429"):
