@@ -8,13 +8,17 @@ clip cache is the real ClipCache on the same fake Redis. Groq is replaced by Fak
 
 import asyncio
 import inspect
+import json
 import logging
+import re
 
 import pytest
 from fastapi import HTTPException
 
 from app.services import speech_service as ss
 from app.services import voice_service as vs
+from app.services.delivery_metrics import Word, measure
+from app.services.delivery_store import DeliveryStore
 from app.services.speech_service import Transcript
 from app.services.tts_service import (
     SilentAudio,
@@ -41,6 +45,9 @@ TEXT = "I would check the logs first and then the recent deploys."
 USER_UNITS = "stt:user:u1:day:20261126:units"
 USER_REQUESTS = "stt:user:u1:day:20261126:requests"
 ORG_UNITS = "stt:org:day:20261126:units"
+
+SESSION = "6f1c0a52-3b7e-4c9a-8d21-5e0b9a7c4d13"
+CLIP_ID = re.compile(r"[0-9a-f]{32}")
 
 
 class FakeSpeech:
@@ -90,11 +97,21 @@ def voice(redis):
     service.quota.client = redis
     service.quota.clock = redis.clock
     service.quota.limits = VoiceLimits()
+    service.delivery.client = redis
     return service
 
 
-async def answer(voice, user="u1", audio=AUDIO, content_type=TYPE, declared=None):
-    return await voice.transcribe_answer(user, audio, content_type, declared)
+async def answer(
+    voice,
+    user="u1",
+    audio=AUDIO,
+    content_type=TYPE,
+    declared=None,
+    session_id=None,
+):
+    return await voice.transcribe_answer(
+        user, audio, content_type, declared, session_id=session_id
+    )
 
 
 async def failure(voice, **kwargs) -> HTTPException:
@@ -124,6 +141,21 @@ class TestConstruction:
 
         assert isinstance(service.speech, ss.SpeechService)
         assert isinstance(service.quota, VoiceQuotaService)
+        assert isinstance(service.delivery, DeliveryStore)
+
+    def test_the_interview_comes_last_so_older_callers_still_work(self):
+        parameters = inspect.signature(VoiceService.transcribe_answer).parameters
+
+        assert list(parameters) == [
+            "self",
+            "user_id",
+            "audio",
+            "content_type",
+            "declared_seconds",
+            "session_id",
+        ]
+        assert parameters["declared_seconds"].default is None
+        assert parameters["session_id"].default is None
 
 
 # ── A good answer ─────────────────────────────────────────────────────────────
@@ -202,6 +234,184 @@ class TestSuccess:
 
         assert result["text"] == TEXT
         assert result["remaining"] is None
+
+
+# ── Delivery numbers (task 10) ───────────────────────────────────────────────
+
+
+def spoken_words() -> tuple[Word, ...]:
+    """12 words over 6.7 s: an "um" as the 4th word, and a 2.1 s gap before the 11th."""
+    words = []
+    for number in range(12):
+        start = number * 0.4 + (2.0 if number >= 10 else 0.0)
+        text = "um" if number == 3 else f"word{number}"
+        words.append(Word(text, start, start + 0.3))
+    return tuple(words)
+
+
+def with_words(voice, words=None):
+    voice.speech.result = Transcript(
+        text=TEXT,
+        audio_seconds=30.2,
+        latency_s=0.3,
+        segments=2,
+        words=spoken_words() if words is None else words,
+    )
+
+
+def delivery_keys(redis) -> list[str]:
+    return [k for k in redis.values if k.startswith("voice:delivery:")]
+
+
+class DownRedis:
+    """A store whose Redis is not reachable (the quota guard's Redis still works)."""
+
+    async def set(self, *args, **kwargs):
+        raise ConnectionError("redis is down")
+
+
+class TestDelivery:
+    async def test_the_reply_names_the_numbers_that_were_kept(self, voice, redis):
+        with_words(voice)
+
+        result = await answer(voice, declared=31, session_id=SESSION)
+
+        assert CLIP_ID.fullmatch(result["clip_id"])
+        assert delivery_keys(redis) == [DeliveryStore.key(SESSION, result["clip_id"])]
+
+    async def test_the_numbers_are_those_of_the_words(self, voice, redis):
+        with_words(voice)
+
+        result = await answer(voice, declared=31, session_id=SESSION)
+
+        stored = json.loads(redis.values[delivery_keys(redis)[0]])
+        assert stored == measure(spoken_words()).to_dict()
+        assert stored["words"] == 12
+        assert stored["fillers"] == {"um": 1}
+        assert stored["long_pauses"] == 1
+        assert result["text"] == TEXT
+
+    async def test_they_are_kept_for_two_hours(self, voice, redis):
+        with_words(voice)
+
+        await answer(voice, declared=31, session_id=SESSION)
+
+        assert await redis.ttl(delivery_keys(redis)[0]) == 2 * 3600
+
+    async def test_each_recording_gets_its_own_clip_id(self, voice, redis):
+        with_words(voice)
+
+        first = await answer(voice, declared=31, session_id=SESSION)
+        second = await answer(voice, declared=31, session_id=SESSION)
+
+        assert first["clip_id"] != second["clip_id"]
+        assert len(delivery_keys(redis)) == 2
+
+    async def test_without_an_interview_nothing_is_kept(self, voice, redis):
+        with_words(voice)
+
+        result = await answer(voice, declared=31)
+
+        assert result["clip_id"] is None
+        assert delivery_keys(redis) == []
+
+    async def test_without_word_times_nothing_is_kept(self, voice, redis):
+        result = await answer(voice, declared=31, session_id=SESSION)
+
+        assert result["clip_id"] is None
+        assert delivery_keys(redis) == []
+
+    async def test_the_reply_always_has_a_clip_id_field(self, voice):
+        result = await answer(voice, declared=31)
+
+        assert "clip_id" in result
+        assert set(result) == {"text", "audio_seconds", "remaining", "clip_id"}
+
+    async def test_a_store_failure_does_not_take_the_text_away(
+        self, voice, redis, caplog
+    ):
+        with_words(voice)
+        voice.delivery.client = DownRedis()
+
+        with caplog.at_level(logging.WARNING):
+            result = await answer(voice, declared=60, session_id=SESSION)
+
+        assert result["text"] == TEXT
+        assert result["clip_id"] is None
+        assert result["audio_seconds"] == 30.2
+        assert redis.counter(USER_UNITS) == 31  # the quota was settled as usual
+        assert "ConnectionError" in caplog.text
+
+    @pytest.mark.parametrize("error", [ZeroDivisionError, RuntimeError, KeyError])
+    async def test_a_measuring_failure_does_not_take_the_text_away(
+        self, voice, monkeypatch, caplog, error
+    ):
+        with_words(voice)
+
+        def broken(words):
+            raise error("a bug in the numbers")
+
+        monkeypatch.setattr(vs, "measure", broken)
+
+        with caplog.at_level(logging.WARNING):
+            result = await answer(voice, declared=31, session_id=SESSION)
+
+        assert result["text"] == TEXT
+        assert result["clip_id"] is None
+        assert f"Delivery metrics skipped ({error.__name__})" in caplog.text
+        assert "a bug in the numbers" not in caplog.text
+
+    async def test_the_quota_is_settled_before_the_numbers_are_kept(self, voice, redis):
+        with_words(voice)
+        seen = {}
+        real_save = voice.delivery.save
+
+        async def save(session_id, metrics):
+            seen["units"] = redis.counter(USER_UNITS)
+            return await real_save(session_id, metrics)
+
+        voice.delivery.save = save
+
+        await answer(voice, declared=60, session_id=SESSION)
+
+        assert seen["units"] == 31  # already corrected from 60 to the real 30.2 s
+
+    async def test_nothing_is_kept_when_no_speech_was_heard(self, voice, redis):
+        with_words(voice)
+        voice.speech.error = ss.NoSpeechDetected("nothing heard", audio_seconds=5)
+
+        await failure(voice, declared=31, session_id=SESSION)
+
+        assert delivery_keys(redis) == []
+
+    async def test_nothing_is_kept_when_groq_fails(self, voice, redis):
+        with_words(voice)
+        voice.speech.error = ss.SpeechUnavailable("down")
+
+        await failure(voice, declared=31, session_id=SESSION)
+
+        assert delivery_keys(redis) == []
+
+    async def test_nothing_is_kept_when_the_call_is_refused_before_groq(
+        self, voice, redis
+    ):
+        with_words(voice)
+
+        await failure(voice, declared=500, session_id=SESSION)
+
+        assert voice.speech.calls == []
+        assert delivery_keys(redis) == []
+
+    async def test_the_log_has_no_numbers_words_or_interview_id(self, voice, caplog):
+        with_words(voice)
+
+        with caplog.at_level(logging.DEBUG):
+            result = await answer(voice, declared=31, session_id=SESSION)
+
+        assert "Voice transcription: ok" in caplog.text
+        assert SESSION not in caplog.text
+        assert result["clip_id"] not in caplog.text
+        assert "word0" not in caplog.text
 
 
 # ── Refused before Groq ──────────────────────────────────────────────────────

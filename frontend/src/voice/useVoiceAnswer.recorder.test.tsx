@@ -89,7 +89,7 @@ afterEach(() => {
 })
 
 function setup(maxSeconds?: number) {
-  const onText = vi.fn<(words: string) => void>()
+  const onText = vi.fn<(words: string, clipId: string | null) => void>()
   const view = renderHook(() => useVoiceAnswer({ sessionId: SESSION, maxSeconds, onText }))
   return { ...view, onText }
 }
@@ -121,7 +121,7 @@ describe('from click to text, with the real recorder', () => {
     expect(sent[0]!.upload.blob.size).toBe(1000)
     expect(sent[0]!.upload.contentType).toBe('audio/webm;codecs=opus')
     expect(sent[0]!.upload.durationSeconds).toBe(3)
-    expect(onText).toHaveBeenCalledWith('I would check the logs.')
+    expect(onText).toHaveBeenCalledWith('I would check the logs.', null)
     expect(result.current.status).toBe('idle')
     expect(result.current.error).toBeNull()
   })
@@ -238,7 +238,7 @@ describe('from click to text, with the real recorder', () => {
       await click(() => result.current.stop())
     }
 
-    expect(onText.mock.calls).toEqual([['First.'], ['Second.']])
+    expect(onText.mock.calls).toEqual([['First.', null], ['Second.', null]])
   })
 })
 
@@ -272,7 +272,7 @@ class FakeAudioContext {
 }
 
 function handsFree(options: Partial<UseVoiceAnswerOptions> = {}) {
-  const onText = vi.fn<(words: string) => void>()
+  const onText = vi.fn<(words: string, clipId: string | null) => void>()
   const view = renderHook(() =>
     useVoiceAnswer({ sessionId: SESSION, onText, handsFree: true, ...options }),
   )
@@ -311,7 +311,7 @@ describe('hands-free, with the real recorder and the real sound measuring', () =
     expect(sent).toHaveLength(1)
     expect(sent[0]!.upload.durationSeconds).toBeGreaterThan(3)
     expect(sent[0]!.upload.durationSeconds).toBeLessThan(4)
-    expect(onText).toHaveBeenCalledWith('I would check the logs.')
+    expect(onText).toHaveBeenCalledWith('I would check the logs.', null)
     expect(result.current.status).toBe('idle')
     expect(result.current.error).toBeNull()
     expect(stream.tracks[0]!.stop).toHaveBeenCalled()

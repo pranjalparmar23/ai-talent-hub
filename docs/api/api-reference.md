@@ -382,7 +382,9 @@ Response (`LearningPlanResponse`):
 
 A session has at most 6 questions. The flow is: start, then respond repeatedly, then
 fetch feedback. A candidate who prefers to speak can send a recording to `…/transcribe`
-first, edit the text it returns, and send that text through `…/respond`.
+first, edit the text it returns, and send that text through `…/respond`, together with the
+`clip_id` of the recording (`voice_clips`). The feedback then also shows how the spoken answers
+were delivered.
 
 #### `POST /api/candidate/interview/start`
 
@@ -423,10 +425,15 @@ invalid id).
 
 #### `POST /api/candidate/interview/{session_id}/respond`
 
-Body (JSON): `{ "response": "<answer>" }`, 1 to 4000 characters.
+Body (JSON): `{ "response": "<answer>", "voice_clips": ["<clip_id>"] }`.
+
+| Field | Required | Notes |
+|---|---|---|
+| `response` | yes | The answer, 1 to 4000 characters |
+| `voice_clips` | no | The `clip_id`s that `…/transcribe` returned for the recordings this answer was spoken in: at most 10, each at most 64 characters. Leave it out for a typed answer. The server looks up the delivery numbers (pace, filler words, long pauses) that these ids name, adds them together and saves them for this answer. An id that is unknown, expired, already used or from another interview is ignored: it never stops the answer from being sent |
 
 Response (`InterviewRespondResponse`): `question` (the next question), `session_complete`,
-`question_number`, `max_questions`.
+`question_number`, `max_questions`. It carries no delivery numbers.
 
 Errors:
 
@@ -435,6 +442,11 @@ Errors:
 | 400 | `Response must not be empty.` |
 | 404 | `Interview session not found.` |
 | 409 | `This interview is already complete — view your feedback.` |
+| 422 | The body is not valid, for example more than 10 `voice_clips`, or an id of more than 64 characters |
+
+The delivery numbers are kept only after the answer is saved, so a request that fails can be
+sent again with the same `voice_clips`. Keeping them is an extra: if it fails, the answer is
+still saved and the interview goes on.
 
 #### `POST /api/candidate/interview/{session_id}/transcribe`
 
@@ -456,7 +468,8 @@ Response `200` (`TranscribeResponse`):
 {
   "text": "I would start by checking the logs and the recent deploys.",
   "audio_seconds": 8.08,
-  "remaining": { "requests": 9, "seconds": 890 }
+  "remaining": { "requests": 9, "seconds": 890 },
+  "clip_id": "9f2c4a7e1b6d4e0a8c35d2f1b7a60e94"
 }
 ```
 
@@ -465,6 +478,7 @@ Response `200` (`TranscribeResponse`):
 | `text` | string | What was said. Never empty |
 | `audio_seconds` | number or null | Length of the recording as measured by the speech service |
 | `remaining` | object or null | What this user can still use now: the lowest of their own and the organisation's room (`requests`, `seconds`). `null` when the counters cannot be read; the text is still valid |
+| `clip_id` | string or null | A name for the delivery numbers the server kept for this recording (pace, filler words, long pauses): 32 lower-case hex characters. It holds no numbers. The app sends it back with the answer through `…/respond`, in `voice_clips`. `null` when nothing was kept: Groq sent no word times, or the numbers could not be stored. The text is still valid. Older clients can ignore the field |
 
 Errors. Every one has `detail = {"code", "message"}`, plus `retry_after` (whole seconds) and a
 `Retry-After` header when the wait is known. `message` is short, safe to show, and points the
@@ -493,6 +507,12 @@ Notes:
   and a finished one use no quota.
 - Refused calls (400, 404, 409, 413 and the limit errors) never reach Groq. A call that fails
   at Groq for any reason other than "no speech" does not use the user's allowance.
+- Delivery numbers (Phase 8, task 10): the server measures pace, filler words and long pauses
+  from the word times Groq returns, and keeps **only those numbers** for 2 hours
+  (`VOICE_DELIVERY_TTL_SECONDS`), under the interview and the `clip_id`. No audio, text or
+  word-by-word times are kept. A `clip_id` works once, and only for the interview it came
+  from. The numbers never change a score. If they cannot be worked out or stored, the call
+  still succeeds with `clip_id: null`.
 - Example (replace `$TOKEN` and `$SESSION_ID`):
 
 ```
@@ -566,10 +586,44 @@ curl -X POST "http://localhost:8000/api/candidate/interview/$SESSION_ID/speak" \
 #### `GET /api/candidate/interview/{session_id}/feedback`
 
 Response (`InterviewFeedbackResponse`): `scores` (object), `overall_score`,
-`strengths`, `improvements`, `summary`, `parse_error`.
+`strengths`, `improvements`, `summary`, `parse_error`, `delivery`.
 
 Feedback is generated once and cached on the session. Later calls return the same
 result.
+
+`delivery` is `null` when no answer was spoken (or the numbers could not be kept). Otherwise:
+
+```json
+{
+  "answers_spoken": 2,
+  "answers_total": 6,
+  "overall": {
+    "words": 150, "speaking_seconds": 62.4, "pace_wpm": 144,
+    "fillers": { "um": 3, "you know": 1 }, "filler_count": 4, "filler_per_100": 2.7,
+    "long_pauses": 2, "longest_pause_seconds": 2.8
+  },
+  "per_answer": [
+    { "answer": 1, "words": 100, "speaking_seconds": 40.1, "pace_wpm": 150,
+      "fillers": { "um": 3 }, "filler_count": 3, "filler_per_100": 3.0,
+      "long_pauses": 1, "longest_pause_seconds": 2.8 }
+  ]
+}
+```
+
+| Field | Notes |
+|---|---|
+| `answers_spoken`, `answers_total` | How many of the candidate's answers were spoken, and how many were given |
+| `overall` | The spoken answers added together. Pace is worked out again from the totals, so a long answer counts for more than a short one |
+| `per_answer` | One item for each spoken answer, in order. `answer` is its number in the interview (1 is the first) |
+| `words`, `speaking_seconds` | Words said, and the time from the first word to the last |
+| `pace_wpm` | Words a minute. `null` for fewer than 10 words or under 5 seconds, or when the times are not believable (above 400) |
+| `fillers`, `filler_count`, `filler_per_100` | Filler words by name (um, uh, er, ah, hmm, basically, literally, you know, I mean), their total, and the total for every 100 words. English only. Whisper often leaves "um" and "uh" out, so these are a lower bound |
+| `long_pauses`, `longest_pause_seconds` | Gaps of at least 1.5 seconds between two words, and the longest gap (`null` with fewer than two words) |
+
+The delivery numbers are for the candidate to read. They **never change a score**, and the
+evaluator never sees them: it is only told which answers were spoken, so that words the speech
+recognition got wrong are not scored as the candidate's mistakes. The numbers are approximate:
+they come from word times that Whisper estimates.
 
 Errors: `400 Answer at least one question before requesting feedback.`,
 `404 Interview session not found.`
@@ -801,6 +855,8 @@ Newest first. Add one line per API change.
 
 | Date | Phase | Change |
 |---|---|---|
+| 2026-12-15 | 8 | `POST /api/candidate/interview/{session_id}/respond` accepts an optional `voice_clips` list (up to 10 `clip_id`s from `…/transcribe`), and `GET /api/candidate/interview/{session_id}/feedback` returns a new `delivery` object (pace, filler words, long pauses of the spoken answers; `null` when nothing was spoken). Both are backwards compatible: a body without `voice_clips` works as before, and older clients can ignore `delivery`. New 422 case on `…/respond` for a bad `voice_clips`. |
+| 2026-12-15 | 8 | `POST /api/candidate/interview/{session_id}/transcribe` now also returns `clip_id` (string or null), a name for the delivery numbers (pace, filler words, long pauses) the server kept for the recording. Backwards compatible: the other fields are unchanged and older clients can ignore it. |
 | 2026-11-30 | 8 | Added `GET /api/candidate/voice/config` (whether voice is on, which voice reads questions, the longest recording; total now 30). Needs sign-in, holds nothing secret, uses no Redis or Groq. |
 | 2026-11-27 | 8 | Added `POST /api/candidate/interview/{session_id}/speak` (an interviewer question as a WAV file, Orpheus, cached; total now 29). Returns audio, not JSON; errors use the same `{code, message, retry_after?}` object. New 502 status; the browser may read `X-Voice-Cache` and `Retry-After`. |
 | 2026-11-27 | 8 | Added `POST /api/candidate/interview/{session_id}/transcribe` (voice answer to text; the index total is corrected to 28). Its errors use an object `detail` with a `code`. New 503 status and voice limits documented. |

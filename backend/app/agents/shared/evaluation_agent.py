@@ -11,12 +11,13 @@ On any failure returns a zeroed fallback with `_parse_error: True`. Never raises
 
 import copy
 import logging
+from collections.abc import Collection
 from typing import Any
 
 from langchain_core.prompts import ChatPromptTemplate
 
 from app.llm.models import get_llm
-from app.llm.prompts.evaluation_prompts import EVALUATION_PROMPT
+from app.llm.prompts.evaluation_prompts import EVALUATION_PROMPT, SPOKEN_ANSWERS_NOTE
 from app.utils.json_parser import parse_llm_json
 
 logger = logging.getLogger(__name__)
@@ -39,6 +40,10 @@ class EvaluationAgent:
     """Usage:
     agent = EvaluationAgent()
     feedback = await agent.evaluate_interview(history, company="Amazon", role="SDE II")
+
+    `spoken_answers` are the numbers (1 is the first) of the candidate's answers that
+    were spoken. They are marked in the transcript and the prompt gets a note that the
+    text came from speech recognition. Nothing about how they sounded is passed on.
     """
 
     def __init__(self):
@@ -52,13 +57,17 @@ class EvaluationAgent:
         *,
         company: str = "the company",
         role: str = "the role",
+        spoken_answers: Collection[int] = (),
     ) -> dict[str, Any]:
+        answers = sum(1 for m in conversation_history or [] if m.get("role") != "ai")
+        spoken = {n for n in spoken_answers if 1 <= n <= answers}
         try:
             response = await self.chain.ainvoke(
                 {
                     "company": company,
                     "role": role,
-                    "history": self._format_history(conversation_history),
+                    "history": self._format_history(conversation_history, spoken),
+                    "spoken_note": SPOKEN_ANSWERS_NOTE if spoken else "",
                 }
             )
             raw = getattr(response, "content", response)
@@ -75,10 +84,15 @@ class EvaluationAgent:
     # ── Helpers ────────────────────────────────────────────────────────────
 
     @staticmethod
-    def _format_history(history: list[dict]) -> str:
+    def _format_history(history: list[dict], spoken: Collection[int] = ()) -> str:
         lines = []
+        answer = 0
         for msg in history or []:
-            speaker = "Interviewer" if msg.get("role") == "ai" else "Candidate"
+            if msg.get("role") == "ai":
+                speaker = "Interviewer"
+            else:
+                answer += 1
+                speaker = "Candidate (spoken)" if answer in spoken else "Candidate"
             lines.append(f"{speaker}: {msg.get('content', '')}")
         return "\n".join(lines) if lines else "(empty transcript)"
 

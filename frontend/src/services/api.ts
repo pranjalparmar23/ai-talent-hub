@@ -176,6 +176,44 @@ export interface InterviewFeedback {
   improvements: string[];
   summary: string | null;
   parse_error: boolean;
+  /** How the spoken answers were delivered. Null (or missing) when nothing was spoken. */
+  delivery?: DeliveryReport | null;
+}
+
+/**
+ * How one spoken answer, or all of them together, was delivered (Phase 8, task 10).
+ * Numbers for the candidate to read: they are never part of a score. They come from word
+ * times that Whisper estimates, so they are approximate.
+ */
+export interface DeliveryNumbers {
+  /** Words said. */
+  words: number;
+  /** From the first word to the last, in seconds. */
+  speaking_seconds: number;
+  /** Words a minute. Null when there is too little speech to say (under 10 words or 5 s). */
+  pace_wpm: number | null;
+  /** Filler words by name, for example { um: 3, "you know": 1 }. English only, and a lower bound. */
+  fillers: Record<string, number>;
+  filler_count: number;
+  /** Fillers for every 100 words. Null when there are no words. */
+  filler_per_100: number | null;
+  /** Gaps of at least 1.5 seconds between two words. */
+  long_pauses: number;
+  longest_pause_seconds: number | null;
+}
+
+export interface DeliveryAnswer extends DeliveryNumbers {
+  /** Which answer of the interview this is (1 is the first). */
+  answer: number;
+}
+
+export interface DeliveryReport {
+  answers_spoken: number;
+  answers_total: number;
+  /** All the spoken answers added together. */
+  overall: DeliveryNumbers;
+  /** One item for each spoken answer, in order. */
+  per_answer: DeliveryAnswer[];
 }
 
 // ── Voice (Phase 8) ─────────────────────────────────────────
@@ -208,7 +246,17 @@ export interface TranscribeResponse {
   audio_seconds: number | null;
   /** What this user can still use now; null when the server could not read its counters. */
   remaining: { requests: number; seconds: number } | null;
+  /**
+   * Names the delivery numbers the server kept for this recording. Send it back with the
+   * answer (respondToInterview's `voiceClips`). Null or missing: nothing was kept, and
+   * the answer is simply not measured.
+   */
+  clip_id?: string | null;
 }
+
+/** The longest clip id the server accepts, and how many it takes for one answer. */
+export const MAX_CLIP_ID_LENGTH = 64;
+export const MAX_VOICE_CLIPS = 10;
 
 /** How long to wait for a transcript. A 120 s recording is a few MB, then Whisper is fast. */
 export const TRANSCRIBE_TIMEOUT_MS = 60_000;
@@ -346,10 +394,15 @@ export const candidateAPI = {
   getInterviewSession: (sessionId: string) =>
     api.get<InterviewSession>(`/candidate/interview/${sessionId}`),
 
-  respondToInterview: (sessionId: string, response: string) =>
+  /**
+   * Sends one answer. `voiceClips` are the `clip_id`s of the recordings it was spoken in
+   * (from transcribeAnswer): the server looks up their delivery numbers. A typed answer
+   * leaves them out, and then the body is just `{ response }`, as before.
+   */
+  respondToInterview: (sessionId: string, response: string, voiceClips: string[] = []) =>
     api.post<InterviewRespondResponse>(
       `/candidate/interview/${sessionId}/respond`,
-      { response }
+      voiceClips.length > 0 ? { response, voice_clips: voiceClips } : { response }
     ),
 
   getInterviewFeedback: (sessionId: string) =>

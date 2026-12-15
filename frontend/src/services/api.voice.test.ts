@@ -216,6 +216,7 @@ describe('transcribeAnswer', () => {
     text: 'I would start by checking the logs.',
     audio_seconds: 8.08,
     remaining: { requests: 9, seconds: 890 },
+    clip_id: '0123456789abcdef0123456789abcdef',
   }
 
   it('posts to the interview transcribe route', async () => {
@@ -416,5 +417,45 @@ describe('a failed transcribeAnswer, read with voiceError', () => {
       .catch(voiceError)
 
     expect(error).toMatchObject({ code: 'aborted' })
+  })
+})
+// ── respondToInterview ────────────────────────────────────────────────────────
+
+describe('respondToInterview', () => {
+  const CLIP_A = '0123456789abcdef0123456789abcdef'
+  const CLIP_B = 'fedcba9876543210fedcba9876543210'
+
+  it('posts a typed answer as just { response }, as before voice', async () => {
+    await candidateAPI.respondToInterview(SESSION, 'I rolled back.')
+
+    expect(sent).toHaveLength(1)
+    expect(sent[0].method).toBe('post')
+    expect(sent[0].url).toBe(`/candidate/interview/${SESSION}/respond`)
+    expect(JSON.parse(String(sent[0].data))).toEqual({ response: 'I rolled back.' })
+  })
+
+  it('leaves voice_clips out when the list is empty', async () => {
+    await candidateAPI.respondToInterview(SESSION, 'I rolled back.', [])
+
+    expect(JSON.parse(String(sent[0].data))).toEqual({ response: 'I rolled back.' })
+    expect(String(sent[0].data)).not.toContain('voice_clips')
+  })
+
+  it('sends the clip ids of a spoken answer, in order', async () => {
+    await candidateAPI.respondToInterview(SESSION, 'I rolled back.', [CLIP_A, CLIP_B])
+
+    expect(JSON.parse(String(sent[0].data))).toEqual({
+      response: 'I rolled back.',
+      voice_clips: [CLIP_A, CLIP_B],
+    })
+  })
+
+  it('returns what the server said', async () => {
+    const body = { question: 'Why?', session_complete: false, question_number: 2, max_questions: 6 }
+    reply = async (c) => answer(c, body)
+
+    const response = await candidateAPI.respondToInterview(SESSION, 'Because.', [CLIP_A])
+
+    expect(response.data).toEqual(body)
   })
 })

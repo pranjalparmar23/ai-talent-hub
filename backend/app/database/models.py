@@ -65,6 +65,10 @@ class InterviewSession(Base):
     # note shown when none matched. Both are empty for sessions created before this.
     opening_sources = Column(JSON)
     opening_notice = Column(Text)
+    # How the spoken answers were delivered (Phase 8): one entry per spoken answer, with
+    # pace, filler words and long pauses. NULL when nothing was spoken, and for sessions
+    # created before this column. Numbers only: no audio, no text.
+    delivery = Column(JSON)
     created_at = Column(DateTime, server_default=func.now(), nullable=False)
 
     user = relationship("User", back_populates="interview_sessions")

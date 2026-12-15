@@ -17,6 +17,11 @@ Listening (POST /interview/{id}/transcribe):
        Groq 429             release, and start the cool-down with Groq's retry-after
        anything else        release (the call did not use Groq's quota)
 
+  5. measure how the answer was spoken (pace, filler words, long pauses) from Groq's
+     word times, and keep only those numbers (DeliveryStore, task 10). The reply
+     carries a `clip_id` for them, or None. This step can never fail the call: if the
+     numbers cannot be worked out or kept, the candidate still gets the text.
+
 Speaking (POST /interview/{id}/speak), only when VOICE_TTS_PROVIDER is "orpheus":
 
   1. clean and split the question into chunks of at most 200 characters (TtsService);
@@ -60,6 +65,8 @@ from typing import Any
 
 from fastapi import HTTPException, status
 
+from app.services.delivery_metrics import measure
+from app.services.delivery_store import DeliveryStore
 from app.services.speech_service import (
     NoSpeechDetected,
     SpeechError,
@@ -147,6 +154,7 @@ class VoiceService:
         self.quota = VoiceQuotaService()
         self.tts = TtsService()
         self.cache = ClipCache()
+        self.delivery = DeliveryStore()
         self.tts_provider = _tts_provider()
 
     async def transcribe_answer(
@@ -155,8 +163,14 @@ class VoiceService:
         audio: bytes,
         content_type: str,
         declared_seconds: float | None = None,
+        session_id: str | None = None,
     ) -> dict[str, Any]:
-        """Return {"text", "audio_seconds", "remaining"} or raise HTTPException."""
+        """Return {"text", "audio_seconds", "remaining", "clip_id"} or raise
+        HTTPException.
+
+        `session_id` is the interview the route has already checked. Without it no
+        delivery numbers are kept, and `clip_id` is None.
+        """
         longest = self.quota.limits.max_recording_seconds
         if longest <= 0:
             raise self._fail(
@@ -218,6 +232,7 @@ class VoiceService:
         if transcript.audio_seconds is not None:
             await self.quota.adjust(reservation, transcript.audio_seconds)
         room = await self.quota.remaining(STT, user_id)
+        clip_id = await self._keep_delivery(session_id, transcript)
         logger.info("Voice transcription: ok")
         return {
             "text": transcript.text,
@@ -231,7 +246,22 @@ class VoiceService:
                 if room.available
                 else None
             ),
+            "clip_id": clip_id,
         }
+
+    async def _keep_delivery(self, session_id: str | None, transcript) -> str | None:
+        """Measure the answer and keep the numbers. Returns the clip id, or None
+        (the store keeps nothing without an interview or without words).
+
+        Delivery is an extra: whatever goes wrong here must not take the transcript
+        away from a candidate whose recording was already paid for.
+        """
+        try:
+            metrics = measure(transcript.words)
+            return await self.delivery.save(session_id, metrics)
+        except Exception as exc:
+            logger.warning("Delivery metrics skipped (%s)", type(exc).__name__)
+            return None
 
     async def speak(self, user_id: str, text: str) -> dict[str, Any]:
         """Return {"audio": WAV bytes, "cache": "hit" | "miss"} or raise HTTPException.

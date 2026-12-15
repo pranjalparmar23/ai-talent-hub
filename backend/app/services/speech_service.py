@@ -17,6 +17,17 @@ Design (see docs/architecture/voice.md):
   answer. Measured on Groq (2026-11-26): `no_speech_prob` was 0 even for silent
   clips, so on whisper-large-v3-turbo the usable signal is `avg_logprob` (about
   -0.05 to -0.1 for good speech, -1.0 and -1.5 for the two silent clips).
+- Word timestamps (task 10). `timestamp_granularities[]` asks for `word` and `segment`
+  together, so the reply carries each word with its start and end next to the segments
+  the checks above need. `Transcript.words` holds them for delivery_metrics.py (pace,
+  filler words, long pauses). They cost no extra quota. If Groq ever refuses the
+  option, `VOICE_STT_WORD_TIMESTAMPS=false` sends the request without it, and the
+  answer is transcribed as before with no words.
+- `VOICE_STT_PROMPT` (off by default) is sent as Whisper's `prompt`. A prompt that
+  contains hesitation sounds ("Umm, let me think like, hmm...") makes Whisper keep the
+  "um" and "uh" it would otherwise leave out. Whisper may write the prompt back when
+  the audio holds no speech, so a transcript that is only a piece of the prompt is
+  treated as silence.
 - The call used Groq quota even when it ends as `NoSpeechDetected`. That error
   carries `audio_seconds`, so the endpoint can adjust the reservation and not
   release it.
@@ -45,6 +56,8 @@ from dataclasses import dataclass
 
 import httpx
 
+from app.services.delivery_metrics import Word, words_from_groq
+
 logger = logging.getLogger(__name__)
 
 STT_URL = "https://api.groq.com/openai/v1/audio/transcriptions"
@@ -52,6 +65,7 @@ DEFAULT_MODEL = "whisper-large-v3-turbo"
 DEFAULT_MAX_AUDIO_BYTES = 10 * 1024 * 1024  # Groq's free-plan limit is 25 MB
 TIMEOUT_SECONDS = 30.0
 LANGUAGE = "en"  # English only in the first release
+MAX_PROMPT_CHARS = 500  # Whisper reads about 224 tokens of prompt; this stays under it
 
 # Browser content type -> file extension for the upload.
 EXTENSIONS = {
@@ -167,6 +181,9 @@ class Transcript:
     )  # the longer of the last segment's end and the declared length
     latency_s: float  # how long Groq took
     segments: int
+    # Each word with its start and end (delivery_metrics.Word); empty when Groq sent
+    # none or word timestamps are switched off.
+    words: tuple[Word, ...] = ()
 
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
@@ -184,6 +201,32 @@ def _int_setting(name: str, default: int) -> int:
         logger.warning("Ignoring %s: it must be a whole number above 0", name)
         return default
     return value
+
+
+_TRUE_WORDS = frozenset({"1", "true", "yes", "on"})
+_FALSE_WORDS = frozenset({"0", "false", "no", "off"})
+
+
+def _flag_setting(name: str, default: bool) -> bool:
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return default
+    value = raw.strip().lower()
+    if value in _TRUE_WORDS:
+        return True
+    if value in _FALSE_WORDS:
+        return False
+    logger.warning("Ignoring %s: use true or false", name)
+    return default
+
+
+def _prompt_setting() -> str:
+    """The optional Whisper prompt, trimmed and kept short. Only its length is logged."""
+    raw = (os.getenv("VOICE_STT_PROMPT") or "").strip()
+    if len(raw) > MAX_PROMPT_CHARS:
+        logger.warning("Shortening VOICE_STT_PROMPT to %d characters", MAX_PROMPT_CHARS)
+        raw = raw[:MAX_PROMPT_CHARS].rstrip()
+    return raw
 
 
 def _redact(text: str, secret: str) -> str:
@@ -221,6 +264,13 @@ def _has_words(text: str) -> bool:
 
 def _normal(text: str) -> str:
     return " ".join(re.sub(r"[^a-z0-9 ]", " ", text.lower()).split())
+
+
+def _echoes_prompt(text: str, prompt: str) -> bool:
+    """True when the transcript is only a piece of the prompt, whole words and in
+    order: Whisper sometimes writes its prompt back when the audio holds no speech."""
+    said, given = _normal(text), _normal(prompt)
+    return bool(said) and bool(given) and f" {said} " in f" {given} "
 
 
 def _number(segment: dict, name: str) -> float | None:
@@ -277,6 +327,8 @@ class SpeechService:
         self.max_audio_bytes = _int_setting(
             "VOICE_MAX_AUDIO_BYTES", DEFAULT_MAX_AUDIO_BYTES
         )
+        self.word_timestamps = _flag_setting("VOICE_STT_WORD_TIMESTAMPS", True)
+        self.prompt = _prompt_setting()
         self.timeout = TIMEOUT_SECONDS
         self.clock: Callable[[], float] = time.perf_counter
         self.http: httpx.AsyncClient | None = None
@@ -307,12 +359,7 @@ class SpeechService:
             response = await client.post(
                 STT_URL,
                 headers={"Authorization": f"Bearer {key}"},
-                data={
-                    "model": self.model,
-                    "language": LANGUAGE,
-                    "temperature": "0",
-                    "response_format": "verbose_json",
-                },
+                data=self._form(),
                 files={"file": (f"answer.{extension}", audio, base_type)},
                 timeout=self.timeout,
             )
@@ -337,6 +384,21 @@ class SpeechService:
         return self._to_transcript(response, latency, declared_seconds)
 
     # ── Internals ──────────────────────────────────────────────────────────
+
+    def _form(self) -> dict[str, str | list[str]]:
+        form: dict[str, str | list[str]] = {
+            "model": self.model,
+            "language": LANGUAGE,
+            "temperature": "0",
+            "response_format": "verbose_json",
+        }
+        if self.word_timestamps:
+            # Both, because asking for words alone can leave the segments out, and the
+            # silence checks need them.
+            form["timestamp_granularities[]"] = ["word", "segment"]
+        if self.prompt:
+            form["prompt"] = self.prompt
+        return form
 
     def _check_audio(self, audio: bytes, content_type: str) -> tuple[str, str]:
         if not audio:
@@ -411,6 +473,12 @@ class SpeechService:
             raise NoSpeechDetected(
                 _SAFE_MESSAGES["no_speech"], detail="no words", audio_seconds=seconds
             )
+        if self.prompt and _echoes_prompt(text, self.prompt):
+            raise NoSpeechDetected(
+                _SAFE_MESSAGES["no_speech"],
+                detail="prompt echoed",
+                audio_seconds=seconds,
+            )
         if segments and all(_looks_silent(s) for s in segments):
             raise NoSpeechDetected(
                 _SAFE_MESSAGES["no_speech"],
@@ -431,4 +499,5 @@ class SpeechService:
             audio_seconds=seconds,
             latency_s=round(latency, 3),
             segments=len(segments),
+            words=tuple(words_from_groq(body.get("words"))),
         )
