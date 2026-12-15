@@ -1,0 +1,193 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import type { AxiosResponse } from 'axios'
+import toast from 'react-hot-toast'
+import { MemoryRouter, Route, Routes } from 'react-router-dom'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import {
+  candidateAPI,
+  type DeliveryNumbers,
+  type DeliveryReport,
+  type InterviewFeedback as Feedback,
+} from '../services/api'
+import InterviewFeedback from './InterviewFeedback'
+
+vi.mock('react-hot-toast', () => ({ default: Object.assign(vi.fn(), { error: vi.fn() }) }))
+
+// ── Helpers ───────────────────────────────────────────────────────────────────
+
+// Opt in to the next router version's behaviour, which also keeps its warnings out of the test output.
+const ROUTER_FUTURE = { v7_startTransition: true, v7_relativeSplatPath: true }
+const SESSION = 's1'
+
+const numbers = (change: Partial<DeliveryNumbers> = {}): DeliveryNumbers => ({
+  words: 120,
+  speaking_seconds: 50,
+  pace_wpm: 144,
+  fillers: { um: 4 },
+  filler_count: 4,
+  filler_per_100: 3.3,
+  long_pauses: 1,
+  longest_pause_seconds: 2.4,
+  ...change,
+})
+
+const delivery = (change: Partial<DeliveryReport> = {}): DeliveryReport => ({
+  answers_spoken: 2,
+  answers_total: 4,
+  overall: numbers(),
+  per_answer: [
+    { answer: 1, ...numbers() },
+    { answer: 2, ...numbers({ pace_wpm: 120 }) },
+  ],
+  ...change,
+})
+
+const feedback = (change: Partial<Feedback> = {}): Feedback => ({
+  scores: { communication: 8, technical_knowledge: 7, problem_solving: 6, confidence: 9 },
+  overall_score: 7.5,
+  strengths: ['Clear structure'],
+  improvements: ['Give a number'],
+  summary: 'A solid interview.',
+  parse_error: false,
+  ...change,
+})
+
+const ok = <T,>(data: T) => ({ data }) as AxiosResponse<T>
+
+async function open(data: Feedback | Error = feedback()) {
+  const get = vi.spyOn(candidateAPI, 'getInterviewFeedback')
+  if (data instanceof Error) get.mockRejectedValue(data)
+  else get.mockResolvedValue(ok(data))
+  const view = render(
+    <MemoryRouter initialEntries={[`/candidate/interview/${SESSION}/feedback`]} future={ROUTER_FUTURE}>
+      <Routes>
+        <Route path="/candidate/interview/:sessionId/feedback" element={<InterviewFeedback />} />
+        <Route path="/candidate/interview/:sessionId" element={<p>Interview page</p>} />
+        <Route path="/candidate/interview" element={<p>Interview setup page</p>} />
+        <Route path="/candidate" element={<p>Dashboard page</p>} />
+      </Routes>
+    </MemoryRouter>,
+  )
+  return { ...view, get }
+}
+
+const card = () => screen.queryByTestId('delivery-card')
+
+beforeEach(() => {
+  vi.mocked(toast.error).mockClear()
+})
+
+afterEach(() => {
+  cleanup()
+  vi.restoreAllMocks()
+})
+
+// ── The page ──────────────────────────────────────────────────────────────────
+
+describe('loading the feedback', () => {
+  it('asks for the feedback of this interview and waits', async () => {
+    const { get } = await open()
+
+    expect(screen.getByText('Reviewing your interview…')).toBeTruthy()
+    await screen.findByText('Overall score')
+    expect(get).toHaveBeenCalledWith(SESSION)
+  })
+
+  it('shows the scores, the summary and the two lists', async () => {
+    await open()
+
+    expect(await screen.findByText('7.5')).toBeTruthy()
+    expect(screen.getByText('A solid interview.')).toBeTruthy()
+    expect(screen.getByText('Clear structure')).toBeTruthy()
+    expect(screen.getByText('Give a number')).toBeTruthy()
+    expect(screen.getByText('Communication')).toBeTruthy()
+  })
+
+  it('says it could not score the interview when the review was not usable, and tries again', async () => {
+    const { get } = await open(feedback({ parse_error: true }))
+
+    expect(await screen.findByText("We couldn't score this one.")).toBeTruthy()
+    get.mockResolvedValue(ok(feedback()))
+    fireEvent.click(screen.getByRole('button', { name: /Try again/ }))
+
+    expect(await screen.findByText('Overall score')).toBeTruthy()
+    expect(get).toHaveBeenCalledTimes(2)
+  })
+
+  it('says so, and shows the error, when the call fails', async () => {
+    await open(new Error('down'))
+
+    expect(await screen.findByText("We couldn't score this one.")).toBeTruthy()
+    expect(toast.error).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not show the delivery card when the review could not be read', async () => {
+    await open(feedback({ parse_error: true, delivery: delivery() }))
+
+    await screen.findByText("We couldn't score this one.")
+    expect(card()).toBeNull()
+  })
+})
+
+// ── The delivery card on the page ─────────────────────────────────────────────
+
+describe('the delivery card', () => {
+  it('is on the page when answers were spoken', async () => {
+    await open(feedback({ delivery: delivery() }))
+
+    expect(await screen.findByText('How you sounded')).toBeTruthy()
+    expect(screen.getByText('144 words a minute')).toBeTruthy()
+  })
+
+  it.each([
+    ['null', null],
+    ['missing', undefined],
+  ])('is not on the page when delivery is %s (an interview that was typed)', async (_name, value) => {
+    await open(feedback({ delivery: value }))
+
+    await screen.findByText('Overall score')
+    expect(card()).toBeNull()
+    expect(screen.queryByText('How you sounded')).toBeNull()
+  })
+
+  it('is not on the page when the report is not usable, and the rest of the page still is', async () => {
+    await open(feedback({ delivery: { answers_spoken: 'two' } as never }))
+
+    await screen.findByText('Overall score')
+    expect(card()).toBeNull()
+    expect(screen.getByText('Clear structure')).toBeTruthy()
+  })
+
+  it('comes after the breakdown and before what worked', async () => {
+    await open(feedback({ delivery: delivery() }))
+
+    const breakdown = await screen.findByText('Breakdown')
+    const sounded = screen.getByText('How you sounded')
+    const worked = screen.getByText('What worked')
+    const before = (a: Node, b: Node) =>
+      Boolean(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING)
+    expect(before(breakdown, sounded)).toBe(true)
+    expect(before(sounded, worked)).toBe(true)
+  })
+
+  it('does not change the scores or the lists', async () => {
+    const view = await open(feedback({ delivery: null }))
+    await screen.findByText('Overall score')
+    const without = view.container.querySelectorAll('section').length
+    cleanup()
+
+    await open(feedback({ delivery: delivery() }))
+    await screen.findByText('How you sounded')
+
+    expect(screen.getByText('7.5')).toBeTruthy()
+    expect(screen.getByText('Clear structure')).toBeTruthy()
+    expect(document.querySelectorAll('section').length).toBe(without + 1)
+  })
+
+  it('says the numbers are not part of the score', async () => {
+    await open(feedback({ delivery: delivery() }))
+
+    expect(await screen.findByText(/Not part of your score\./)).toBeTruthy()
+  })
+})

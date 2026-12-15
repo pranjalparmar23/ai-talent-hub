@@ -4,6 +4,7 @@ import toast from 'react-hot-toast'
 import { ArrowLeft, Check, Loader2, RotateCcw, TrendingUp } from 'lucide-react'
 import { candidateAPI, type InterviewFeedback as Feedback } from '../services/api'
 import { errorMessage } from '../shared/errors'
+import DeliveryCard from './DeliveryCard'
 
 const SERIF = { fontFamily: '"Instrument Serif", "Iowan Old Style", Georgia, serif' }
 
@@ -144,6 +145,9 @@ export default function InterviewFeedback() {
           ))}
         </div>
       </section>
+
+      {/* ── How the spoken answers sounded (only when something was spoken) ── */}
+      <DeliveryCard delivery={feedback.delivery} />
 
       {/* ── Strengths / improvements ──────────────────────── */}
       <section className="grid grid-cols-1 md:grid-cols-2 divide-y md:divide-y-0 md:divide-x divide-white/[0.06]">

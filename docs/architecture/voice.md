@@ -1,6 +1,6 @@
 # Voice interview architecture
 
-**Status:** decided 2026-11-25 (Phase 8, Task 1), numbers measured the same day. Implementation follows in Tasks 2–17 (Tasks 2–10 are done).
+**Status:** decided 2026-11-25 (Phase 8, Task 1), numbers measured the same day. Implementation follows in Tasks 2–17 (Tasks 2–11 are done).
 **Owner:** Dev Lead. **Related:** Decision D6 (speech stack), risks R3, R4, R11.
 
 This page records how the interview gets a voice, why, and which numbers the choice rests on. Everything runs on the **Groq free tier**; no paid service is used.
@@ -597,6 +597,40 @@ On the screen: a recording adds its id to the list (the oldest is dropped past 1
 4. In Redis, `docker exec ath_redis redis-cli --scan --pattern 'voice:delivery:*'` shows no key once the answer is sent (the clip was taken out), and a recording that was never sent disappears after two hours.
 5. Record, empty the answer box, type a new answer and send it: no `voice_clips`.
 
+## Delivery card (Task 11)
+
+The feedback screen shows the delivery report from `/feedback` in a section called **How you sounded**, between the score breakdown and "What worked". Nothing changed on the backend.
+
+| File (`frontend/src/candidate/`) | Job |
+|---|---|
+| `deliveryFormat.ts` | Pure functions. `readReport` checks the report from the network and gives `null` when there is nothing to show; the other functions write the sentences |
+| `DeliveryCard.tsx` | The card. It takes the raw `delivery` value and shows nothing when it is missing or not usable, so the page needs no check of its own |
+| `InterviewFeedback.tsx` | Puts `<DeliveryCard delivery={feedback.delivery} />` on the page |
+
+**When it shows.** Only when `delivery` is a usable report with at least one spoken answer and at least one word. A typed interview, an interview from before voice, a report in the wrong shape or an error all leave the page as it was. A single answer inside the report that cannot be read is left out and the rest are kept, in order, one for each answer number; the total is never taken as smaller than the spoken answers.
+
+**What it says.**
+
+- A line that says which answers the numbers are from ("From the 2 of 6 answers you spoke.", "From all 4 answers you spoke.") and **"Not part of your score."**
+- Three tiles for the whole interview, in a definition list: *Pace* ("144 words a minute", or "Too short to tell" with the reason: it needs 10 words and 5 seconds), *Filler words* ("At least 6", the rate for every 100 words and the three most said, or "None heard"), *Pauses* ("2 long pauses", the longest, or "No long pauses").
+- Under the tiles, the cautions that go with the numbers: a rough guide of 120 to 160 words a minute, that speech recognition often leaves out "um" and "uh" so there may be more, that a long pause is 1.5 seconds or more, and that the times are approximate and only English is measured.
+- **By answer**, a button that opens a one-line summary of each spoken answer. It is offered only when more than one answer was spoken, since one answer would repeat the tiles.
+
+**What it does not do.** No colour, no "good", "too fast" or grade: the limits are calibrated on real recordings in Task 16, and until then a number is a number (a test checks the wording and that no score colour is used). No word count (see open item 39). Nothing is shown to a recruiter: the recruiter pages are unchanged (open item 41).
+
+**Safety.** Everything from the server is shown as text, so a filler name such as `<b>x</b>` is displayed as typed. The numbers are checked first (whole numbers, finite seconds, no negatives, at most 12 filler names of at most 30 characters each).
+
+**Accessibility, as far as this task goes.** The section is a labelled region, the labels and numbers are a real definition list, the meaning is in the words and not in colour, and "By answer" is a button with `aria-expanded` and `aria-controls` whose list is hidden when closed. The full keyboard and screen-reader pass is Task 13.
+
+**Tests.** `deliveryFormat.test.ts` (150), `DeliveryCard.test.tsx` (42) and `InterviewFeedback.test.tsx` (12, the first tests of the page). Each was checked by changing the code on purpose, and a test was added for every change that nothing caught.
+
+**Manual check** (an interview finished with some spoken answers, then the feedback page):
+
+1. The section "How you sounded" is between the breakdown and "What worked", with the three numbers and the line "From the 2 of 6 answers you spoke. Not part of your score."
+2. "By answer" opens and closes with the keyboard (Tab to it, Enter or Space) and lists each spoken answer by its number in the interview.
+3. Open the feedback of an interview that was typed only: no such section.
+4. Compare an answer you know had "um" in it: the count is at least that many but may be lower, which is what the caution says.
+
 ## Privacy
 
 - Consent is asked before the first recording (Task 12). Without it the microphone button does not appear.
@@ -623,7 +657,7 @@ On the screen: a recording adds its id to the list (the oldest is dropped past 1
 | 8 | Voice controls in `InterviewChat` — **done** | Microphone, editable transcript before sending, "Read questions aloud", Listen and Play buttons |
 | 9 | Hands-free / voice activity detection — **done** | Browser-side detection, no library; the candidate still presses Send |
 | 10 | Delivery metrics — **done** | Numbers from word times (pace, filler words, long pauses); only numbers are kept, never audio or text |
-| 11 | Feedback card | Shows the `delivery` report that `/feedback` already returns |
+| 11 | Feedback card — **done** | Shows the `delivery` report that `/feedback` returns, on the feedback screen |
 | 12 | Privacy and consent | Privacy section above |
 | 13 | Accessibility and language | English only first |
 | 14–15 | Unit tests, cross-browser QA | — |
@@ -683,7 +717,7 @@ Each full run spends about 550 of the 3,600 daily Orpheus tokens, so do not run 
 12. **Real microphones.** The hook is tested with fakes only. Check it with a real microphone as soon as Task 8 adds the button, then in Chrome, Firefox, Safari and Edge in Task 15: the format that each browser really records, the size of a 120 s recording (expected to be well under the 10 MiB limit, not measured), that the recording light goes off, and what each browser does when the microphone is blocked.
 13. **Maximum length on the client — done in Task 8.** `useVoiceRecorder` uses 120 s unless told otherwise. `GET …/voice/config` (Task 7) now gives the server's `VOICE_MAX_RECORDING_SECONDS`; **Task 8 must pass it to `useVoiceRecorder`** (and hide the microphone when it is 0), or the server answers `too_long` after a change. *Resolved:* the screen passes `max_recording_seconds` to the recorder and hides the microphone when it is 0 or voice is off.
 14. **Secure context.** The microphone works only on https or localhost. Opening the dev server by its network address (for example from a phone on the same Wi-Fi) shows `unsupported`. Use localhost, or serve https.
-15. **Frontend tests in CI.** The frontend job runs `tsc --noEmit` and ESLint but not `npm test`. Add it once the voice hooks have more tests (the frontend suite now has about 1,250 tests, about 800 of them for voice).
+15. **Frontend tests in CI.** The frontend job runs `tsc --noEmit` and ESLint but not `npm test`. Add it once the voice hooks have more tests (the frontend suite now has about 1,450 tests, about 800 of them for voice).
 16. **Real browser voices.** `useSpeech` is tested with fakes only. Check in Chrome, Firefox, Safari and Edge (Task 8 for a first look, Task 15 for all): which voice `pickVoice` chooses on each system (macOS, Windows, Android, iOS), whether Chrome really stops a long utterance after about 15 s (the 160-character pieces are meant to keep clear of it), whether the 8 s start and the 0.4 s per character watch times are right for slow network voices, and what a browser does when two pages speak at once.
 17. **Autoplay.** Which browsers refuse the browser voice, or a clip whose `play()` comes after the network wait, before any click. The hook only reports `blocked`; whether the Play button appears at the right moment is checked in Task 8. *Task 8:* the screen shows the notice with a Play button when `blocked` is set, and reads a waiting question once on opening; check in each browser (Task 15) that the Play button appears when the browser refuses.
 18. **Orpheus in the app.** The Orpheus path of `useSpeech` needs one real `/speak` run (open item 1, with `VOICE_TTS_PROVIDER=orpheus`). Check that a clip plays, that a second reading makes no request, and how often the 15 s wait is hit: a question of three chunks may take about 4 s, but the real latency under load is not measured.
@@ -705,12 +739,15 @@ Each full run spends about 550 of the 3,600 daily Orpheus tokens, so do not run 
 34. **Real timing of the 300 ms pause** (and echo of the end of the question into the microphone on speakers) is not measured; the recorder asks for echo cancellation, but a loud speaker and a close microphone could still catch the last word of the question. Check with speakers in Task 15.
 
 35. **Delivery thresholds are first guesses.** 10 words and 5 s for a pace, 400 wpm as a fault, 1.5 s for a long pause and the filler list were set from reasoning and made-up word times, not from real answers. Calibrate on real recordings in Task 16 (the golden set), and check how Whisper's word times behave on pauses, on fast speech and on a noisy room.
-36. **The filler counts are a lower bound.** Whisper often leaves out um and uh when it writes the text. Check on real speech how many are missing; the feedback card (Task 11) must say that the number is at least that many, not exactly that many.
+36. **The filler counts are a lower bound.** Whisper often leaves out um and uh when it writes the text. Check on real speech how many are missing; the feedback card says "at least" and says that there may be more (done in Task 11).
 37. **English only.** The filler list, the "you know" and "I mean" rules and the Whisper language hint are English. Another language would need its own list (Task 13 covers language).
 38. **A spoken answer needs a valid clip id.** If the word times or Redis fail, the answer is treated as typed and the evaluator gets no "spoken" note, so a misheard technical term could cost a point. Rare, and fail-open on purpose; watch for it in the logs after real use.
-39. **A mixed answer measures only the spoken part.** A candidate who types most of an answer and speaks one sentence gets numbers for that sentence. The card does not show a word count (it would not help the candidate), so a very short spoken part is simply not given a pace (under 10 words or 5 s).
+39. **A mixed answer measures only the spoken part.** A candidate who types most of an answer and speaks one sentence gets numbers for that sentence. The card does not show a word count (it would not help the candidate or a recruiter), so a very short spoken part is simply not given a pace (under 10 words or 5 s) and the scope line says how many answers were spoken.
 40. **Redis eviction.** A measurement waits in Redis for up to 2 hours. With `maxmemory` eviction (open item 10) it can be lost before the answer is sent; the answer is then simply not measured.
 41. **Delivery is not shown to a recruiter.** `/feedback` returns it to the candidate. Whether a recruiter may see it (it could be read as a judgement of the person) is a product decision for Task 12.
+42. **The pace guide is general, not ours.** "Roughly 120 to 160 words a minute" is a common rule of thumb for clear speech and is not measured on our candidates. Check it in Task 16 and change the sentence (`PACE_HINT` in `deliveryFormat.ts`) if real interview answers sit elsewhere.
+43. **No verdict on the card, on purpose.** A candidate may want to be told whether a number is high. Add that only after Task 16 has set limits from real recordings, and keep it out of the score.
+44. **The card is checked with a test browser only.** Screen readers, keyboard order and zoom are Task 13; the real page in Chrome, Firefox, Safari and Edge is Task 15.
 
 ## Sources (read 2026-11-25)
 
@@ -725,6 +762,7 @@ Each full run spends about 550 of the 3,600 daily Orpheus tokens, so do not run 
 - 2026-11-25: Measured numbers added. Orpheus costs one token per character, and half its clips were nearly silent; the Orpheus terms must be accepted in the Groq console before first use (done for this organisation).
 - 2026-11-26: Task 2 added the quota and cost guard (`voice_quota_service.py`) and the `VOICE_*` quota settings.
 - 2026-11-26: Task 3 added the speech-to-text client (`speech_service.py`) with the silence and filler filter. Checked against real Groq output for the four saved clips: audio length is the longer of the last segment's end and the declared length; a refused recording carries its length so quota is adjusted, not released.
+- 2026-12-15: Task 11 added the delivery card to the feedback screen: `deliveryFormat.ts` (checks the report and writes the sentences), `DeliveryCard.tsx` (pace, filler words, long pauses, and a by-answer list) and its place in `InterviewFeedback.tsx`, with the first tests of that page. Neutral wording, "at least" for fillers, not part of the score, and nothing for recruiters.
 - 2026-12-15: Task 10 added delivery metrics: `delivery_metrics.py` (pace, filler words and long pauses from Whisper word times), `DeliveryStore` (numbers only, in Redis for 2 hours), `delivery_report.py`, `clip_id` from `/transcribe`, `voice_clips` on `/respond`, the `InterviewSession.delivery` column (migration `7a3d9f2b6c18`), `delivery` in `/feedback`, the "spoken" note for the evaluator (content only, no timing), and on the frontend `clip_id` through `useVoiceAnswer` and `InterviewChat` and the new types in `api.ts`. The feedback card is Task 11.
 - 2026-12-02: Task 9 added hands-free answers and voice-activity detection: `voiceActivity.ts` (the rules), `useAudioLevel.ts` (Web Audio measuring and the volume meter), the `stream` and new constraints in `useVoiceRecorder`, the `handsFree` option in `useVoiceAnswer`, the "Hands-free answers" switch and meter in `VoiceControls`, `voice.handsFree` in `useVoiceSettings`, and the wiring in `InterviewChat.tsx` (the microphone opens 300 ms after a question has been read, only for the waiting question, and never sends by itself). No backend change. A hands-free recording uses about 2 s more Whisper quota per answer. Task 12 must gate the auto-open.
 - 2026-12-01: Task 8 put voice on the interview screen: `useVoiceSettings`, `voiceMessages`, `useVoiceAnswer` and `VoiceControls` in `frontend/src/voice/`, `candidateAPI.transcribeAnswer`, and the changes to `InterviewChat.tsx`. A microphone under the answer box records, sends the recording to `/transcribe` and adds the words to the answer box to be edited and sent as usual; "Read questions aloud" (off by default, remembered in the browser) reads each new question, a Listen button reads any question again, and a line says when the browser needs a click (with a Play button) or the browser voice was used instead. The microphone is hidden when the server has voice off or speech to text off (`max_recording_seconds` 0), and every voice control is hidden when the settings cannot be loaded. Sending an answer cancels a recording or transcript still under way. The backend got four CORS tests for the browser's preflight of a recording.
