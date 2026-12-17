@@ -2011,3 +2011,196 @@ describe('when the server refuses a recording for want of the agreement', () => 
     expect(candidateAPI.getVoiceConfig).toHaveBeenCalledTimes(1)
   })
 })
+
+// ── Keyboard focus, tap targets and motion (task 13) ──────────────────────────
+//
+// jsdom does no layout and draws nothing, so these read classes. That the ring shows and the
+// targets are big enough is checked by hand (see "Accessibility" in docs/architecture/voice.md).
+
+const classesOf = (el: Element) => (el.getAttribute('class') ?? '').split(/\s+/)
+const ringed = (el: Element) => {
+  const c = classesOf(el)
+  return (
+    c.includes('focus-visible:outline') &&
+    c.includes('focus-visible:outline-2') &&
+    c.includes('focus-visible:outline-[#7CFFC4]')
+  )
+}
+const tall = (el: Element) => {
+  const c = classesOf(el)
+  return (c.includes('h-11') && c.includes('w-11')) || (c.includes('min-h-[44px]') && c.includes('min-w-[44px]'))
+}
+
+describe('the interview screen with the keyboard and a thumb', () => {
+  it('Leave, End & get feedback and Send answer show a focus ring and are 44 px', async () => {
+    await open({
+      config: 'fails',
+      session: { messages: [interviewer(QUESTION_1), candidate('A'), interviewer(QUESTION_2)] },
+    })
+
+    for (const name of ['Leave', 'End & get feedback', 'Send answer']) {
+      const b = screen.getByRole('button', { name })
+      expect(ringed(b), `${name} has a focus ring`).toBe(true)
+      expect(tall(b), `${name} is 44 px`).toBe(true)
+    }
+  })
+
+  it('See my feedback shows a focus ring and is 44 px', async () => {
+    await open({
+      config: 'fails',
+      session: { session_complete: true, messages: [interviewer(QUESTION_1), candidate('A'), interviewer('Thanks.')] },
+    })
+
+    const b = screen.getByRole('button', { name: /See my feedback/ })
+
+    expect(ringed(b)).toBe(true)
+    expect(tall(b)).toBe(true)
+  })
+
+  it('the answer box shows a ring of its own when it has focus, and still has a border change', async () => {
+    await open({ config: 'fails' })
+
+    const c = classesOf(box())
+
+    expect(c).toContain('focus:ring-1')
+    expect(c).toContain('focus:ring-[#7CFFC4]')
+    expect(c).toContain('focus:border-[#7CFFC4]')
+  })
+
+  it('every control of the voice row shows a focus ring and is 44 px', async () => {
+    await open({
+      session: { messages: [interviewer(QUESTION_1), candidate('A'), interviewer(QUESTION_2)] },
+    })
+    const controls = [
+      ...screen.getAllByRole('switch'),
+      ...listenButtons(),
+      mic()!,
+      screen.getByRole('button', { name: /Withdraw permission/ }),
+    ]
+
+    expect(controls.length).toBe(6) // two switches, two Listen buttons, the microphone, Withdraw
+    for (const el of controls) {
+      expect(ringed(el), el.getAttribute('aria-label') ?? el.textContent ?? '').toBe(true)
+      expect(tall(el), el.getAttribute('aria-label') ?? el.textContent ?? '').toBe(true)
+    }
+  })
+
+  it('the Answer by voice button shows a ring and is 44 px', async () => {
+    await open({ config: NO_CONSENT })
+
+    expect(ringed(promptButton()!)).toBe(true)
+    expect(tall(promptButton()!)).toBe(true)
+  })
+})
+
+describe('a row of switches that keeps its height', () => {
+  // The switches sit in a group on the right; the row is the group's parent.
+  const rowOf = (el: HTMLElement) => el.parentElement!.parentElement as HTMLElement
+
+  it('is at least one switch tall, with voice answers on', async () => {
+    await open({ config: ON })
+
+    const row = rowOf(switchControl()!)
+
+    expect(classesOf(row)).toContain('min-h-[44px]')
+    expect(row.contains(handsFreeSwitch()!)).toBe(true)
+  })
+
+  it('is at least one switch tall, before voice answers were agreed to', async () => {
+    await open({ config: NO_CONSENT })
+
+    expect(classesOf(rowOf(switchControl()!))).toContain('min-h-[44px]')
+  })
+
+  it('keeps the minimum while the notice for a blocked voice is shown', async () => {
+    sp.blocked = true
+    await open({ config: ON, remembered: true })
+
+    const row = rowOf(switchControl()!)
+
+    expect(row.textContent).toContain('needs a click')
+    expect(classesOf(row)).toContain('min-h-[44px]')
+  })
+
+  it('keeps the minimum while no notice is shown', async () => {
+    await open({ config: ON, remembered: true })
+
+    const row = rowOf(switchControl()!)
+
+    expect(row.textContent).not.toContain('needs a click')
+    expect(classesOf(row)).toContain('min-h-[44px]')
+  })
+})
+
+describe('spinners and smooth movement stand aside for less motion', () => {
+  const spinning = (el: Element) => Array.from(el.querySelectorAll('svg')).filter((s) => classesOf(s).includes('animate-spin'))
+
+  it('the loading spinner', async () => {
+    vi.spyOn(candidateAPI, 'getVoiceConfig').mockReturnValue(new Promise(() => {}))
+    vi.spyOn(candidateAPI, 'getInterviewSession').mockReturnValue(new Promise(() => {}))
+
+    const { container } = render(
+      <MemoryRouter initialEntries={[`/candidate/interview/${SESSION}`]} future={ROUTER_FUTURE}>
+        <Routes>
+          <Route path="/candidate/interview/:sessionId" element={<InterviewChat />} />
+        </Routes>
+      </MemoryRouter>,
+    )
+
+    const found = spinning(container)
+
+    expect(screen.getByText('Loading interview…')).toBeTruthy()
+    expect(found.length).toBe(1)
+    expect(classesOf(found[0]!)).toContain('motion-reduce:animate-none')
+  })
+
+  it('the spinner beside "Interviewer is thinking…"', async () => {
+    vi.spyOn(candidateAPI, 'respondToInterview').mockReturnValue(new Promise(() => {}))
+    const { container } = await open({ config: 'fails' })
+    type('My answer')
+
+    fireEvent.click(send())
+
+    const line = (await screen.findByText('Interviewer is thinking…')).parentElement!
+    const found = spinning(line)
+    expect(spinning(container).length).toBe(1)
+    expect(found.length).toBe(1)
+    expect(classesOf(found[0]!)).toContain('motion-reduce:animate-none')
+  })
+
+  it('the progress bar does not slide', async () => {
+    const { container } = await open({ config: 'fails' })
+
+    const bar = container.querySelector('.transition-all')!
+
+    expect(bar).toBeTruthy()
+    expect(classesOf(bar)).toContain('motion-reduce:transition-none')
+  })
+
+  describe('scrolling to the newest message', () => {
+    const original = window.matchMedia
+    afterEach(() => {
+      window.matchMedia = original
+    })
+    const asks = (reduce: boolean) => {
+      window.matchMedia = vi.fn(() => ({ matches: reduce }) as MediaQueryList)
+    }
+
+    it('glides when motion is welcome', async () => {
+      asks(false)
+      await open({ config: 'fails' })
+
+      expect(Element.prototype.scrollIntoView).toHaveBeenCalledWith({ behavior: 'smooth', block: 'end' })
+    })
+
+    it('jumps when the person asked for less motion', async () => {
+      asks(true)
+      await open({ config: 'fails' })
+
+      expect(Element.prototype.scrollIntoView).toHaveBeenCalledWith({ behavior: 'auto', block: 'end' })
+      expect(Element.prototype.scrollIntoView).not.toHaveBeenCalledWith(
+        expect.objectContaining({ behavior: 'smooth' }),
+      )
+    })
+  })
+})

@@ -3,6 +3,7 @@ import { useNavigate, useParams } from 'react-router-dom'
 import toast from 'react-hot-toast'
 import { ArrowLeft, ArrowRight, Loader2, Send } from 'lucide-react'
 import { candidateAPI, MAX_VOICE_CLIPS, type InterviewMessage } from '../services/api'
+import { FOCUS_RING, SPIN, TAP_TARGET, prefersReducedMotion } from '../shared/a11y'
 import { errorMessage, errorStatus } from '../shared/errors'
 import { Notice, SourceList } from '../shared/Sources'
 import { readOpening, type OpeningMaterial } from '../shared/sourceHelpers'
@@ -136,7 +137,11 @@ export default function InterviewChat() {
   }, [load])
 
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })
+    // Smooth scrolling is motion: people who asked for less of it get a jump.
+    bottomRef.current?.scrollIntoView({
+      behavior: prefersReducedMotion() ? 'auto' : 'smooth',
+      block: 'end',
+    })
   }, [messages.length, sending])
 
   /** Read one interviewer message aloud. Call it from a click, or the browser may refuse. */
@@ -365,7 +370,7 @@ export default function InterviewChat() {
   if (loading || !meta) {
     return (
       <div className="min-h-screen bg-[#0B1220] text-[#8996AD] flex items-center justify-center gap-3">
-        <Loader2 size={20} className="animate-spin" />
+        <Loader2 size={20} className={SPIN} />
         Loading interview…
       </div>
     )
@@ -390,7 +395,7 @@ export default function InterviewChat() {
       <header className="border-b border-white/[0.06] px-8 py-4 flex items-center justify-between gap-4 shrink-0">
         <button
           onClick={() => navigate('/candidate')}
-          className="text-xs text-[#8996AD] hover:text-[#E7ECF3] flex items-center gap-1.5 transition-colors"
+          className={`${TAP_TARGET} rounded text-xs text-[#8996AD] hover:text-[#E7ECF3] flex items-center gap-1.5 transition-colors ${FOCUS_RING}`}
         >
           <ArrowLeft size={14} />
           Leave
@@ -408,7 +413,7 @@ export default function InterviewChat() {
         {canFinishEarly ? (
           <button
             onClick={() => navigate(`/candidate/interview/${sessionId}/feedback`)}
-            className="text-xs text-[#8996AD] hover:text-[#7CFFC4] transition-colors"
+            className={`${TAP_TARGET} rounded px-2 text-xs text-[#8996AD] hover:text-[#7CFFC4] transition-colors ${FOCUS_RING}`}
           >
             End &amp; get feedback
           </button>
@@ -418,7 +423,7 @@ export default function InterviewChat() {
       </header>
       <div className="h-px bg-white/[0.06] shrink-0">
         <div
-          className="h-px bg-[#7CFFC4] transition-all duration-500"
+          className="h-px bg-[#7CFFC4] transition-all duration-500 motion-reduce:transition-none"
           style={{ width: `${progress}%` }}
         />
       </div>
@@ -450,7 +455,7 @@ export default function InterviewChat() {
           ))}
           {sending && (
             <div className="flex items-center gap-2 text-xs text-[#8996AD]">
-              <Loader2 size={14} className="animate-spin" />
+              <Loader2 size={14} className={SPIN} />
               Interviewer is thinking…
             </div>
           )}
@@ -468,7 +473,7 @@ export default function InterviewChat() {
               </span>
               <button
                 onClick={() => navigate(`/candidate/interview/${sessionId}/feedback`)}
-                className="bg-[#7CFFC4] text-[#0B1220] px-5 py-2 rounded font-medium text-sm flex items-center gap-2 hover:bg-[#5DE9A8] transition-colors"
+                className={`${TAP_TARGET} bg-[#7CFFC4] text-[#0B1220] px-5 py-2 rounded font-medium text-sm flex items-center gap-2 hover:bg-[#5DE9A8] transition-colors ${FOCUS_RING}`}
               >
                 See my feedback
                 <ArrowRight size={16} />
@@ -477,7 +482,9 @@ export default function InterviewChat() {
           ) : (
             <div>
               {(canListen || voice.canRecord) && (
-                <div className="flex items-center gap-4 mb-3">
+                // At least one switch tall, so the row does not change height when a notice
+                // or the Play button comes and goes.
+                <div className="flex items-center gap-4 mb-3 min-h-[44px]">
                   {canListen && <SpeechNotice speech={speech} onPlay={readLatest} />}
                   <div className="ml-auto flex items-center gap-4">
                     {canListen && <ReadAloudSwitch on={voice.readAloud} onChange={changeReadAloud} />}
@@ -502,13 +509,13 @@ export default function InterviewChat() {
                   rows={3}
                   maxLength={DRAFT_LIMIT}
                   placeholder="Type your answer…  (Enter to send, Shift+Enter for a new line)"
-                  className="flex-1 resize-none bg-[#0B1220] border border-white/[0.08] focus:border-[#7CFFC4] outline-none rounded p-3 text-sm placeholder:text-[#8996AD]/60 transition-colors disabled:opacity-50"
+                  className="flex-1 resize-none bg-[#0B1220] border border-white/[0.08] focus:border-[#7CFFC4] focus:ring-1 focus:ring-[#7CFFC4] outline-none rounded p-3 text-sm placeholder:text-[#8996AD]/60 transition-colors disabled:opacity-50"
                 />
                 <button
                   onClick={() => void handleSend()}
                   disabled={!draft.trim() || sending}
                   aria-label="Send answer"
-                  className="bg-[#7CFFC4] text-[#0B1220] h-10 w-10 rounded flex items-center justify-center hover:bg-[#5DE9A8] transition-colors disabled:opacity-40 disabled:cursor-not-allowed shrink-0"
+                  className={`bg-[#7CFFC4] text-[#0B1220] h-11 w-11 rounded flex items-center justify-center hover:bg-[#5DE9A8] transition-colors ${FOCUS_RING} disabled:opacity-40 disabled:cursor-not-allowed shrink-0`}
                 >
                   <Send size={16} />
                 </button>

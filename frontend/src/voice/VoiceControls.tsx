@@ -17,6 +17,7 @@
  */
 
 import { Loader2, Mic, MicOff, Play, Square, Volume2, VolumeX, X } from 'lucide-react'
+import { FOCUS_RING, SPIN, TAP_TARGET } from '../shared/a11y'
 import type { AudioLevel } from './useAudioLevel'
 import type { Speech, SpeechStatus } from './useSpeech'
 import type { VoiceAnswer } from './useVoiceAnswer'
@@ -24,7 +25,7 @@ import { recordingAnnouncement, recordingHint, speechNotice } from './voiceMessa
 
 const MUTED = 'text-[#8996AD]'
 const ROUND_BUTTON =
-  'h-10 w-10 rounded flex items-center justify-center shrink-0 transition-colors ' +
+  `h-11 w-11 rounded flex items-center justify-center shrink-0 transition-colors ${FOCUS_RING} ` +
   'disabled:opacity-40 disabled:cursor-not-allowed'
 
 /** Say "1 voice recording", "2 voice recordings". */
@@ -116,7 +117,7 @@ export function AnswerVoice({ voice, disabled = false }: AnswerVoiceProps) {
             title="Record your answer"
             className={`${ROUND_BUTTON} border border-white/[0.08] ${MUTED} hover:text-[#7CFFC4] hover:border-[#7CFFC4]`}
           >
-            {busy ? <Loader2 size={16} className="animate-spin" /> : <Mic size={16} />}
+            {busy ? <Loader2 size={16} className={SPIN} /> : <Mic size={16} />}
           </button>
         )}
 
@@ -128,7 +129,7 @@ export function AnswerVoice({ voice, disabled = false }: AnswerVoiceProps) {
           <button
             type="button"
             onClick={voice.cancel}
-            className={`text-xs ${MUTED} hover:text-[#E7ECF3] underline underline-offset-2`}
+            className={`${TAP_TARGET} px-2 text-xs ${MUTED} hover:text-[#E7ECF3] underline underline-offset-2 ${FOCUS_RING}`}
           >
             Cancel
           </button>
@@ -142,7 +143,7 @@ export function AnswerVoice({ voice, disabled = false }: AnswerVoiceProps) {
             type="button"
             onClick={voice.clearError}
             aria-label="Dismiss message"
-            className={`${MUTED} hover:text-[#E7ECF3] shrink-0`}
+            className={`h-11 w-11 -m-3.5 flex items-center justify-center shrink-0 rounded ${MUTED} hover:text-[#E7ECF3] ${FOCUS_RING}`}
           >
             <X size={14} />
           </button>
@@ -176,7 +177,7 @@ export function ConsentPrompt({ onOpen, disabled = false }: ConsentPromptProps) 
       type="button"
       onClick={onOpen}
       disabled={disabled}
-      className={`h-10 rounded px-3 flex items-center gap-2 text-sm border border-white/[0.08] ${MUTED} hover:text-[#7CFFC4] hover:border-[#7CFFC4] transition-colors disabled:opacity-40 disabled:cursor-not-allowed`}
+      className={`h-11 ${TAP_TARGET} rounded px-3 flex items-center gap-2 text-sm border border-white/[0.08] ${MUTED} hover:text-[#7CFFC4] hover:border-[#7CFFC4] transition-colors ${FOCUS_RING} disabled:opacity-40 disabled:cursor-not-allowed`}
     >
       <Mic size={16} aria-hidden="true" />
       Answer by voice
@@ -204,7 +205,7 @@ export function ConsentStatus({ onWithdraw, busy = false }: ConsentStatusProps) 
         }}
         aria-disabled={busy}
         aria-label="Withdraw permission to record my voice"
-        className="underline underline-offset-2 hover:text-[#E7ECF3]"
+        className={`${TAP_TARGET} px-2 underline underline-offset-2 hover:text-[#E7ECF3] ${FOCUS_RING}`}
       >
         {busy ? 'Withdrawing…' : 'Withdraw'}
       </button>
@@ -226,7 +227,7 @@ export function ReadAloudSwitch({ on, onChange }: ReadAloudSwitchProps) {
       role="switch"
       aria-checked={on}
       onClick={() => onChange(!on)}
-      className={`flex items-center gap-1.5 text-xs transition-colors ${
+      className={`${TAP_TARGET} rounded flex items-center gap-1.5 text-xs transition-colors ${FOCUS_RING} ${
         on ? 'text-[#7CFFC4]' : `${MUTED} hover:text-[#E7ECF3]`
       }`}
     >
@@ -249,7 +250,7 @@ export function HandsFreeSwitch({ on, onChange }: HandsFreeSwitchProps) {
       aria-checked={on}
       onClick={() => onChange(!on)}
       title="The microphone opens after each question and stops when you pause"
-      className={`flex items-center gap-1.5 text-xs transition-colors ${
+      className={`${TAP_TARGET} rounded flex items-center gap-1.5 text-xs transition-colors ${FOCUS_RING} ${
         on ? 'text-[#7CFFC4]' : `${MUTED} hover:text-[#E7ECF3]`
       }`}
     >
@@ -281,10 +282,11 @@ export function ListenButton({ status, onPlay, onStop }: ListenButtonProps) {
       aria-label={label}
       title={label}
       aria-busy={status === 'loading'}
-      className={`h-7 w-7 rounded flex items-center justify-center transition-colors ${MUTED} hover:text-[#7CFFC4]`}
+      // 44 px to press, laid out as 28 px: the negative margin takes back the extra room.
+      className={`h-11 w-11 -m-2 rounded flex items-center justify-center transition-colors ${MUTED} hover:text-[#7CFFC4] ${FOCUS_RING}`}
     >
       {status === 'loading' ? (
-        <Loader2 size={14} className="animate-spin" />
+        <Loader2 size={14} className={SPIN} />
       ) : idle ? (
         <Volume2 size={14} />
       ) : (
@@ -311,7 +313,7 @@ export function SpeechNotice({ speech, onPlay }: SpeechNoticeProps) {
         <button
           type="button"
           onClick={onPlay}
-          className="flex items-center gap-1 text-[#7CFFC4] hover:underline"
+          className={`${TAP_TARGET} px-2 rounded flex items-center gap-1 text-[#7CFFC4] hover:underline ${FOCUS_RING}`}
         >
           <Play size={12} fill="currentColor" aria-hidden="true" />
           Play
