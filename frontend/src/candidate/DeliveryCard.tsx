@@ -1,5 +1,6 @@
 import { useId, useState } from 'react'
 import { ChevronDown } from 'lucide-react'
+import { FOCUS_RING, TAP_TARGET } from '../shared/a11y'
 import {
   FILLERS_LOWER_BOUND,
   METHOD_NOTE,
@@ -45,12 +46,12 @@ export default function DeliveryCard({ delivery }: { delivery: unknown }) {
       className="px-8 py-8 border-b border-white/[0.06]"
       data-testid="delivery-card"
     >
-      <p
+      <h2
         id={headingId}
-        className="text-[10px] tracking-[0.2em] uppercase text-[#8996AD] mb-2"
+        className="text-[10px] font-normal tracking-[0.2em] uppercase text-[#8996AD] mb-2"
       >
         How you sounded
-      </p>
+      </h2>
       <p className="text-sm text-[#8996AD] mb-6">
         {describeScope(report)} {NOT_SCORED}
       </p>
@@ -68,12 +69,12 @@ export default function DeliveryCard({ delivery }: { delivery: unknown }) {
             onClick={() => setOpen((o) => !o)}
             aria-expanded={open}
             aria-controls={listId}
-            className="text-xs text-[#8996AD] hover:text-[#E7ECF3] flex items-center gap-1.5 transition-colors"
+            className={`${TAP_TARGET} -ml-2 rounded px-2 text-xs text-[#8996AD] hover:text-[#E7ECF3] flex items-center gap-1.5 transition-colors ${FOCUS_RING}`}
           >
             <ChevronDown
               size={14}
               aria-hidden="true"
-              className={`transition-transform ${open ? 'rotate-180' : ''}`}
+              className={`transition-transform motion-reduce:transition-none ${open ? 'rotate-180' : ''}`}
             />
             By answer
           </button>
@@ -88,7 +89,7 @@ export default function DeliveryCard({ delivery }: { delivery: unknown }) {
         </div>
       )}
 
-      <p className="mt-8 text-xs text-[#8996AD]/70">{METHOD_NOTE}</p>
+      <p className="mt-8 text-xs text-[#8996AD]">{METHOD_NOTE}</p>
     </section>
   )
 }

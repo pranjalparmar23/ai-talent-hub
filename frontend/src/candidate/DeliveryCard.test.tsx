@@ -360,3 +360,82 @@ describe('what comes from the server is shown as text', () => {
     expect(byAnswer()!.getAttribute('aria-expanded')).toBe('true')
   })
 })
+
+// ── Keyboard and screen reader (task 13) ──────────────────────────────────────
+//
+// jsdom turns no Enter or Space into a click, so "works with Enter and Space" is shown by
+// the control being a real button. That the ring shows is checked by hand.
+
+describe('the card with a keyboard and a screen reader', () => {
+  const classesOf = (el: Element) => (el.getAttribute('class') ?? '').split(/\s+/)
+  const tabbable = (root: ParentNode) =>
+    root.querySelectorAll('button:not([disabled]), a[href], input, select, textarea, [tabindex]:not([tabindex="-1"])')
+
+  it('has a level 2 heading that names the region', () => {
+    show(report())
+
+    const heading = screen.getByRole('heading', { level: 2, name: 'How you sounded' })
+
+    expect(screen.getByRole('region', { name: 'How you sounded' }).getAttribute('aria-labelledby')).toBe(
+      heading.id,
+    )
+  })
+
+  it('has a single stop for the keyboard: the By answer button', () => {
+    show(report())
+
+    expect([...tabbable(screen.getByTestId('delivery-card'))]).toEqual([byAnswer()])
+  })
+
+  it('has no stop at all when there is no By answer button', () => {
+    show(report({ answers_spoken: 1, per_answer: [answer(2)] }))
+
+    expect(tabbable(screen.getByTestId('delivery-card')).length).toBe(0)
+  })
+
+  it('keeps the answers out of the keyboard\'s way while they are hidden, and open to reading when shown', () => {
+    show(report())
+    const list = document.getElementById(byAnswer()!.getAttribute('aria-controls')!)!
+    expect(list.hidden).toBe(true)
+
+    fireEvent.click(byAnswer()!)
+
+    expect(list.hidden).toBe(false)
+    expect(tabbable(list).length).toBe(0)
+  })
+
+  it('is a real button, so Enter and Space work, and it cannot submit a form', () => {
+    show(report())
+
+    expect(byAnswer()!.tagName).toBe('BUTTON')
+    expect(byAnswer()!.getAttribute('type')).toBe('button')
+    expect(byAnswer()!.getAttribute('role')).toBeNull()
+  })
+
+  it('shows a focus ring and is 44 px', () => {
+    show(report())
+
+    const c = classesOf(byAnswer()!)
+
+    expect(c).toContain('focus-visible:outline')
+    expect(c).toContain('focus-visible:outline-2')
+    expect(c).toContain('focus-visible:outline-[#7CFFC4]')
+    expect(c).toContain('min-h-[44px]')
+    expect(c).toContain('min-w-[44px]')
+  })
+
+  it('hides the arrow from a screen reader and does not turn it when motion is not welcome', () => {
+    show(report())
+
+    const arrow = byAnswer()!.querySelector('svg')!
+
+    expect(arrow.getAttribute('aria-hidden')).toBe('true')
+    expect(classesOf(arrow)).toContain('motion-reduce:transition-none')
+  })
+
+  it('is named by what it does, not by the arrow', () => {
+    show(report())
+
+    expect(byAnswer()!.textContent).toBe('By answer')
+  })
+})

@@ -1,15 +1,18 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import toast from 'react-hot-toast'
 import { ArrowLeft, ArrowRight, Loader2, Send } from 'lucide-react'
 import { candidateAPI, MAX_VOICE_CLIPS, type InterviewMessage } from '../services/api'
+import { FOCUS_RING, SPIN, TAP_TARGET, prefersReducedMotion } from '../shared/a11y'
 import { errorMessage, errorStatus } from '../shared/errors'
+import { useDocumentTitle } from '../shared/useDocumentTitle'
 import { Notice, SourceList } from '../shared/Sources'
 import { readOpening, type OpeningMaterial } from '../shared/sourceHelpers'
 import { ConsentDialog } from '../voice/ConsentDialog'
 import { useSpeech } from '../voice/useSpeech'
 import { useVoiceAnswer, type VoiceAnswer } from '../voice/useVoiceAnswer'
 import { useVoiceSettings } from '../voice/useVoiceSettings'
+import { CHECK_SPOKEN } from '../voice/voiceMessages'
 import {
   AnswerVoice,
   ConsentPrompt,
@@ -48,6 +51,18 @@ export default function InterviewChat() {
   const [draft, setDraft] = useState('')
   const [loading, setLoading] = useState(true)
   const [sending, setSending] = useState(false)
+  // What a screen reader is told when something changes that it cannot see: a new question,
+  // the words of a recording. `n` makes the same sentence said twice be heard twice.
+  const [announcement, setAnnouncement] = useState({ text: '', n: 0 })
+  const announce = useCallback(
+    (text: string) => setAnnouncement((a) => ({ text, n: a.n + 1 })),
+    [],
+  )
+  const hintId = useId()
+  const spokenId = useId()
+  // The answer box holds words that were spoken. Speech to text can mishear, so a note asks
+  // the candidate to read them. It goes when the box is emptied or the answer is sent.
+  const [hasSpoken, setHasSpoken] = useState(false)
   const bottomRef = useRef<HTMLDivElement>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
 
@@ -136,7 +151,11 @@ export default function InterviewChat() {
   }, [load])
 
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })
+    // Smooth scrolling is motion: people who asked for less of it get a jump.
+    bottomRef.current?.scrollIntoView({
+      behavior: prefersReducedMotion() ? 'auto' : 'smooth',
+      block: 'end',
+    })
   }, [messages.length, sending])
 
   /** Read one interviewer message aloud. Call it from a click, or the browser may refuse. */
@@ -231,12 +250,17 @@ export default function InterviewChat() {
     }
     const current = draftRef.current
     const joined = current.trim() === '' ? text : `${current.trimEnd()} ${text}`
-    if (joined.length > DRAFT_LIMIT) {
-      toast('The answer box is full, so the end of the spoken words was left out.')
-    }
+    const full = joined.length > DRAFT_LIMIT
+    if (full) toast('The answer box is full, so the end of the spoken words was left out.')
+    announce(
+      full
+        ? 'Your spoken answer was added to the answer box, but the box is full, so the end was left out.'
+        : 'Your spoken answer was added to the answer box.',
+    )
     setDraft(joined.slice(0, DRAFT_LIMIT))
+    setHasSpoken(true)
     textareaRef.current?.focus()
-  }, [])
+  }, [announce])
 
   // The server refused a recording because the agreement is missing (it was withdrawn in
   // another window, say): ask for it again instead of showing an error.
@@ -317,14 +341,26 @@ export default function InterviewChat() {
     const clipIds = clips.current
     clips.current = []
 
+    const wasSpoken = hasSpoken
     setSending(true)
     setDraft('')
+    setHasSpoken(false)
     setMessages((m) => [...m, { role: 'candidate', content: text }])
 
     try {
       const { data } = await candidateAPI.respondToInterview(sessionId, text, clipIds)
       readNext.current = true
       setMessages((m) => [...m, { role: 'interviewer', content: data.question }])
+      // Said once, after the answer was sent. A voice that is about to read the question
+      // would say it twice, so a screen reader is only told that it is coming.
+      const lead = data.session_complete
+        ? 'Interview complete.'
+        : `Question ${data.question_number} of ${data.max_questions}.`
+      announce(
+        voice.readAloud && speech.supported
+          ? `${lead} The interviewer is reading it aloud.`
+          : `${lead} ${data.question}`,
+      )
       setMeta((prev) =>
         prev
           ? {
@@ -339,6 +375,7 @@ export default function InterviewChat() {
       // Roll back the optimistic message and give the answer back to the user.
       setMessages((m) => m.slice(0, -1))
       setDraft(text)
+      setHasSpoken(wasSpoken)
       // Only if nothing has been recorded since: those clips are newer and are already kept.
       if (clips.current.length === 0) clips.current = clipIds
       if (errorStatus(err) === 409) {
@@ -359,13 +396,22 @@ export default function InterviewChat() {
     }
   }
 
+  useDocumentTitle(
+    loading || !meta
+      ? 'Loading interview…'
+      : `${meta.complete ? 'Interview complete' : 'Interview'}: ${meta.role} at ${meta.company}`,
+  )
+
   const answered = messages.filter((m) => m.role === 'candidate').length
   const canFinishEarly = answered > 0 && meta !== null && !meta.complete
 
   if (loading || !meta) {
     return (
-      <div className="min-h-screen bg-[#0B1220] text-[#8996AD] flex items-center justify-center gap-3">
-        <Loader2 size={20} className="animate-spin" />
+      <div
+        role="status"
+        className="min-h-screen bg-[#0B1220] text-[#8996AD] flex items-center justify-center gap-3"
+      >
+        <Loader2 size={20} className={SPIN} />
         Loading interview…
       </div>
     )
@@ -386,19 +432,22 @@ export default function InterviewChat() {
           onClose={closeConsent}
         />
       )}
+      <div role="status" aria-live="polite" aria-atomic="true" className="sr-only" data-testid="announcements">
+        {announcement.n > 0 && <p key={announcement.n}>{announcement.text}</p>}
+      </div>
       {/* ── Header ────────────────────────────────────────── */}
       <header className="border-b border-white/[0.06] px-8 py-4 flex items-center justify-between gap-4 shrink-0">
         <button
           onClick={() => navigate('/candidate')}
-          className="text-xs text-[#8996AD] hover:text-[#E7ECF3] flex items-center gap-1.5 transition-colors"
+          className={`${TAP_TARGET} rounded text-xs text-[#8996AD] hover:text-[#E7ECF3] flex items-center gap-1.5 transition-colors ${FOCUS_RING}`}
         >
           <ArrowLeft size={14} />
           Leave
         </button>
         <div className="text-center min-w-0">
-          <div className="text-sm truncate" style={SERIF}>
+          <h1 className="text-sm font-normal truncate" style={SERIF}>
             {meta.role} · {meta.company}
-          </div>
+          </h1>
           <div className="text-[10px] tracking-[0.2em] uppercase text-[#8996AD] mt-0.5">
             {meta.complete
               ? 'Interview complete'
@@ -408,7 +457,7 @@ export default function InterviewChat() {
         {canFinishEarly ? (
           <button
             onClick={() => navigate(`/candidate/interview/${sessionId}/feedback`)}
-            className="text-xs text-[#8996AD] hover:text-[#7CFFC4] transition-colors"
+            className={`${TAP_TARGET} rounded px-2 text-xs text-[#8996AD] hover:text-[#7CFFC4] transition-colors ${FOCUS_RING}`}
           >
             End &amp; get feedback
           </button>
@@ -416,9 +465,21 @@ export default function InterviewChat() {
           <span className="w-24" />
         )}
       </header>
-      <div className="h-px bg-white/[0.06] shrink-0">
+      <div
+        role="progressbar"
+        aria-label="Interview progress"
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={progress}
+        aria-valuetext={
+          meta.complete
+            ? 'Interview complete'
+            : `Question ${meta.questionNumber} of ${meta.maxQuestions}`
+        }
+        className="h-px bg-white/[0.06] shrink-0"
+      >
         <div
-          className="h-px bg-[#7CFFC4] transition-all duration-500"
+          className="h-px bg-[#7CFFC4] transition-all duration-500 motion-reduce:transition-none"
           style={{ width: `${progress}%` }}
         />
       </div>
@@ -450,7 +511,7 @@ export default function InterviewChat() {
           ))}
           {sending && (
             <div className="flex items-center gap-2 text-xs text-[#8996AD]">
-              <Loader2 size={14} className="animate-spin" />
+              <Loader2 size={14} className={SPIN} />
               Interviewer is thinking…
             </div>
           )}
@@ -468,7 +529,7 @@ export default function InterviewChat() {
               </span>
               <button
                 onClick={() => navigate(`/candidate/interview/${sessionId}/feedback`)}
-                className="bg-[#7CFFC4] text-[#0B1220] px-5 py-2 rounded font-medium text-sm flex items-center gap-2 hover:bg-[#5DE9A8] transition-colors"
+                className={`${TAP_TARGET} bg-[#7CFFC4] text-[#0B1220] px-5 py-2 rounded font-medium text-sm flex items-center gap-2 hover:bg-[#5DE9A8] transition-colors ${FOCUS_RING}`}
               >
                 See my feedback
                 <ArrowRight size={16} />
@@ -477,7 +538,9 @@ export default function InterviewChat() {
           ) : (
             <div>
               {(canListen || voice.canRecord) && (
-                <div className="flex items-center gap-4 mb-3">
+                // At least one switch tall, so the row does not change height when a notice
+                // or the Play button comes and goes.
+                <div className="flex items-center gap-4 mb-3 min-h-[44px]">
                   {canListen && <SpeechNotice speech={speech} onPlay={readLatest} />}
                   <div className="ml-auto flex items-center gap-4">
                     {canListen && <ReadAloudSwitch on={voice.readAloud} onChange={changeReadAloud} />}
@@ -494,25 +557,38 @@ export default function InterviewChat() {
                   onChange={(e) => {
                     // An emptied box starts a new answer: the recordings that were in it
                     // are not part of what is typed next.
-                    if (e.target.value.trim() === '') clips.current = []
+                    if (e.target.value.trim() === '') {
+                      clips.current = []
+                      setHasSpoken(false)
+                    }
                     setDraft(e.target.value)
                   }}
                   onKeyDown={handleKeyDown}
                   disabled={sending}
                   rows={3}
                   maxLength={DRAFT_LIMIT}
+                  aria-label="Your answer"
+                  aria-describedby={hasSpoken ? `${hintId} ${spokenId}` : hintId}
                   placeholder="Type your answer…  (Enter to send, Shift+Enter for a new line)"
-                  className="flex-1 resize-none bg-[#0B1220] border border-white/[0.08] focus:border-[#7CFFC4] outline-none rounded p-3 text-sm placeholder:text-[#8996AD]/60 transition-colors disabled:opacity-50"
+                  className="flex-1 resize-none bg-[#0B1220] border border-[#66728A] focus:border-[#7CFFC4] focus:ring-1 focus:ring-[#7CFFC4] outline-none rounded p-3 text-sm placeholder:text-[#8996AD] transition-colors disabled:opacity-50"
                 />
+                <p id={hintId} className="sr-only">
+                  Press Enter to send. Press Shift and Enter for a new line.
+                </p>
                 <button
                   onClick={() => void handleSend()}
                   disabled={!draft.trim() || sending}
                   aria-label="Send answer"
-                  className="bg-[#7CFFC4] text-[#0B1220] h-10 w-10 rounded flex items-center justify-center hover:bg-[#5DE9A8] transition-colors disabled:opacity-40 disabled:cursor-not-allowed shrink-0"
+                  className={`bg-[#7CFFC4] text-[#0B1220] h-11 w-11 rounded flex items-center justify-center hover:bg-[#5DE9A8] transition-colors ${FOCUS_RING} disabled:opacity-40 disabled:cursor-not-allowed shrink-0`}
                 >
                   <Send size={16} />
                 </button>
               </div>
+              {hasSpoken && (
+                <p id={spokenId} className="mt-2 text-xs text-[#8996AD]">
+                  {CHECK_SPOKEN}
+                </p>
+              )}
               {voice.micAvailable && (
                 <div className="mt-3">
                   {voice.canRecord ? (

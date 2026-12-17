@@ -7,6 +7,9 @@
  * - `transcribeMessage`: the call that turns a recording into text (a VoiceError).
  * - `speechNotice`: reading a question aloud (the state of useSpeech).
  *
+ * Two fixed lines (task 13): `ENGLISH_ONLY`, beside the microphone, and `CHECK_SPOKEN`, under
+ * the answer box once words were spoken into it.
+ *
  * And two lines for a recording in progress (task 9): `recordingHint`, under the stop
  * button, and `recordingAnnouncement`, for screen readers.
  *
@@ -20,6 +23,19 @@ import type { AudioLevel } from './useAudioLevel'
 import type { Speech } from './useSpeech'
 
 export const TYPE_INSTEAD = 'You can type your answer instead.'
+
+/**
+ * Beside the microphone, so a candidate knows before speaking. The listening model, the
+ * filler-word list and the reading voices are all English (docs/architecture/voice.md,
+ * open item 37). It is not in the consent wording, so it needs no new consent version.
+ */
+export const ENGLISH_ONLY = 'Voice understands English only.'
+
+/**
+ * Under the answer box while it holds words that were spoken. Speech to text can mishear,
+ * most of all on names and technical terms, and the answer is judged as written.
+ */
+export const CHECK_SPOKEN = 'Voice can mishear. Read your answer and fix any words before you send it.'
 
 const RECORDER_MESSAGES: Record<RecorderErrorCode, string> = {
   unsupported: `Recording is not available in this browser or on this page (it needs https). ${TYPE_INSTEAD}`,

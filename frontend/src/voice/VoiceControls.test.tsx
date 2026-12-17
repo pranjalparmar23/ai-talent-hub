@@ -2,6 +2,7 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { VoiceAnswer } from './useVoiceAnswer'
+import { ENGLISH_ONLY } from './voiceMessages'
 import {
   AnswerVoice,
   ConsentPrompt,
@@ -771,5 +772,171 @@ describe('ConsentStatus', () => {
     render(<ConsentStatus onWithdraw={() => {}} />)
 
     expect(button(/Withdraw/).getAttribute('type')).toBe('button')
+  })
+})
+
+// ── Keyboard focus, tap targets and motion (task 13) ──────────────────────────
+//
+// jsdom does no layout and draws nothing, so these tests read the classes. They prove the
+// right classes are on every control; that the ring shows and the target is big enough is
+// checked by hand (see "Accessibility" in docs/architecture/voice.md).
+
+const RING = 'focus-visible:outline-[#7CFFC4]'
+
+const classesOf = (el: Element) => (el.getAttribute('class') ?? '').split(/\s+/)
+const hasRing = (el: Element) => {
+  const c = classesOf(el)
+  return c.includes('focus-visible:outline') && c.includes('focus-visible:outline-2') && c.includes(RING)
+}
+/** 44 px each way, either by its own size or by a minimum. */
+const bigEnough = (el: Element) => {
+  const c = classesOf(el)
+  return (c.includes('h-11') && c.includes('w-11')) || (c.includes('min-h-[44px]') && c.includes('min-w-[44px]'))
+}
+
+describe('every control can be seen with the keyboard and pressed with a thumb', () => {
+  function everyButtonOf(label: string, ui: React.ReactElement, role = 'button') {
+    render(ui)
+    const buttons = screen.getAllByRole(role)
+    expect(buttons.length, label).toBeGreaterThan(0)
+    for (const b of buttons) {
+      const name = `${label}: ${b.getAttribute('aria-label') ?? b.textContent}`
+      expect(hasRing(b), `${name} has a focus ring`).toBe(true)
+      expect(bigEnough(b), `${name} is 44 px`).toBe(true)
+    }
+    cleanup()
+  }
+
+  it('AnswerVoice, in each state', () => {
+    everyButtonOf('idle', <AnswerVoice voice={answer()} />)
+    everyButtonOf('requesting', <AnswerVoice voice={answer({ status: 'requesting' })} />)
+    everyButtonOf('recording', <AnswerVoice voice={answer({ status: 'recording' })} />)
+    everyButtonOf('transcribing', <AnswerVoice voice={answer({ status: 'transcribing' })} />)
+    everyButtonOf('with a message', <AnswerVoice voice={answer({ error: 'Something went wrong.' })} />)
+    everyButtonOf(
+      'recording, with a message',
+      <AnswerVoice voice={answer({ status: 'recording', error: 'Something went wrong.' })} />,
+    )
+  })
+
+  it('the agreement prompt and its status', () => {
+    everyButtonOf('prompt', <ConsentPrompt onOpen={() => {}} />)
+    everyButtonOf('status', <ConsentStatus onWithdraw={() => {}} />)
+    everyButtonOf('status, busy', <ConsentStatus onWithdraw={() => {}} busy />)
+  })
+
+  it('both switches, on and off', () => {
+    everyButtonOf('read aloud on', <ReadAloudSwitch on onChange={() => {}} />, 'switch')
+    everyButtonOf('read aloud off', <ReadAloudSwitch on={false} onChange={() => {}} />, 'switch')
+    everyButtonOf('hands-free on', <HandsFreeSwitch on onChange={() => {}} />, 'switch')
+    everyButtonOf('hands-free off', <HandsFreeSwitch on={false} onChange={() => {}} />, 'switch')
+  })
+
+  it('the listen button, in each state', () => {
+    for (const status of ['idle', 'loading', 'speaking'] as const) {
+      everyButtonOf(status, <ListenButton status={status} onPlay={() => {}} onStop={() => {}} />)
+    }
+  })
+
+  it('the Play button of the speech notice', () => {
+    everyButtonOf(
+      'play',
+      <SpeechNotice speech={{ blocked: true, error: null, fellBackFrom: null }} onPlay={() => {}} />,
+    )
+  })
+})
+
+describe('small icons get a 44 px target without pushing things apart', () => {
+  it('the listen button is pressed over 44 px but takes the room of 28', () => {
+    render(<ListenButton status="idle" onPlay={() => {}} onStop={() => {}} />)
+
+    const c = classesOf(button('Listen to this question'))
+
+    expect(c).toContain('h-11')
+    expect(c).toContain('w-11')
+    expect(c).toContain('-m-2')
+  })
+
+  it('the dismiss cross is pressed over 44 px but takes the room of 16', () => {
+    render(<AnswerVoice voice={answer({ error: 'Something went wrong.' })} />)
+
+    const c = classesOf(button('Dismiss message'))
+
+    expect(c).toContain('h-11')
+    expect(c).toContain('w-11')
+    expect(c).toContain('-m-3.5')
+  })
+})
+
+describe('spinners stand still for people who asked for less motion', () => {
+  const spinners = (container: HTMLElement) =>
+    Array.from(container.querySelectorAll('svg')).filter((s) => classesOf(s).includes('animate-spin'))
+
+  it('while the microphone is waited for or the answer is turned into text', () => {
+    for (const status of ['requesting', 'transcribing'] as const) {
+      const { container } = render(<AnswerVoice voice={answer({ status })} />)
+
+      const found = spinners(container)
+
+      expect(found.length, status).toBe(1)
+      expect(classesOf(found[0])).toContain('motion-reduce:animate-none')
+      cleanup()
+    }
+  })
+
+  it('while the voice for a question is loading', () => {
+    const { container } = render(<ListenButton status="loading" onPlay={() => {}} onStop={() => {}} />)
+
+    const found = spinners(container)
+
+    expect(found.length).toBe(1)
+    expect(classesOf(found[0])).toContain('motion-reduce:animate-none')
+  })
+
+  it('the recording button pulses only when motion is welcome', () => {
+    render(<AnswerVoice voice={answer({ status: 'recording' })} />)
+
+    const c = classesOf(button('Stop recording'))
+
+    expect(c).toContain('animate-pulse')
+    expect(c).toContain('motion-reduce:animate-none')
+  })
+})
+
+// ── The language (task 13) ────────────────────────────────────────────────────
+
+describe('AnswerVoice: the language', () => {
+  it('says beside the microphone that voice is English only', () => {
+    render(<AnswerVoice voice={answer()} />)
+
+    const note = screen.getByText(ENGLISH_ONLY)
+
+    expect(note.parentElement).toBe(button('Record your answer').parentElement)
+  })
+
+  it.each(['requesting', 'recording', 'transcribing'] as const)('does not say it while %s', (status) => {
+    render(<AnswerVoice voice={answer({ status })} />)
+
+    expect(screen.queryByText(ENGLISH_ONLY)).toBeNull()
+  })
+
+  it('still says it beside a message, which does not change the language', () => {
+    render(<AnswerVoice voice={answer({ error: 'The microphone is blocked.' })} />)
+
+    expect(screen.getByText(ENGLISH_ONLY)).toBeTruthy()
+  })
+
+  it('is plain text, not an alert or a status, so a screen reader reads it with the page', () => {
+    render(<AnswerVoice voice={answer()} />)
+
+    const note = screen.getByText(ENGLISH_ONLY)
+
+    expect(note.closest('[role="alert"], [role="status"]')).toBeNull()
+  })
+
+  it('does not appear on the button that asks for the agreement, which is not the microphone', () => {
+    render(<ConsentPrompt onOpen={() => {}} />)
+
+    expect(screen.queryByText(ENGLISH_ONLY)).toBeNull()
   })
 })

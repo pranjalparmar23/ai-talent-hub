@@ -1,6 +1,6 @@
 # Voice interview architecture
 
-**Status:** decided 2026-11-25 (Phase 8, Task 1), numbers measured the same day. Implementation follows in Tasks 2–17 (Tasks 2–12 are done).
+**Status:** decided 2026-11-25 (Phase 8, Task 1), numbers measured the same day. Implementation follows in Tasks 2–17 (Tasks 2–13 are done).
 **Owner:** Dev Lead. **Related:** Decision D6 (speech stack), risks R3, R4, R11.
 
 This page records how the interview gets a voice, why, and which numbers the choice rests on. Everything runs on the **Groq free tier**; no paid service is used.
@@ -16,7 +16,7 @@ This page records how the interview gets a voice, why, and which numbers the cho
 | 5 | Flow | Audio goes to the backend, comes back as text, the candidate **can edit it**, then it is sent through the existing `/respond` endpoint. The interview logic does not change. |
 | 6 | Storage | **Raw audio is never stored**: not on disk, not in the database, not in logs. It is read from the request, sent to Groq and dropped. |
 | 7 | Limits | Per-user **and** organisation-wide daily counters in Redis (the Groq limits belong to the organisation, not to one user). |
-| 8 | Language | **English only** for the first release. |
+| 8 | Language | **English only** for the first release. The screen says so beside the microphone (Task 13); it is not in the consent wording, so it needed no new version. |
 | 9 | Streaming | Out of scope (Task 17, WebSocket). Each answer is one upload and one reply. |
 | 10 | Consent | **Recording needs the candidate's agreement**, kept on the account and tied to a version of the wording (Task 12). The server refuses `/transcribe` without it; the screen shows "Answer by voice" instead of the microphone until it is given. Reading questions aloud, typing and feedback need none. |
 
@@ -686,7 +686,7 @@ An agreement counts only when the stored version is the one in force now. After 
 - **The server refuses a recording (`consent_required`).** For example the candidate withdrew in another window. The screen treats the agreement as gone, opens the dialog and shows no error text of its own. What was typed is kept.
 - **Hands-free.** It cannot be on without the agreement: the switch is hidden, the hook reports it off whatever was chosen, and the microphone never opens by itself.
 
-**Accessibility of the dialog.** A modal dialog with a name and a description; focus moves in, goes round on Tab and Shift+Tab, is pulled back if it strays, and returns to the opener when it closes; Escape closes it; while the server is asked the buttons ignore clicks but stay focusable; the page behind cannot scroll. The full pass with screen readers is Task 13.
+**Accessibility of the dialog.** A modal dialog with a name and a description; focus moves in, goes round on Tab and Shift+Tab, is pulled back if it strays, and returns to the opener when it closes; Escape closes it; while the server is asked the buttons ignore clicks but stay focusable; the page behind cannot scroll. The pass with screen readers and the keyboard is the manual check in "Accessibility and language (Task 13)" below.
 
 **Tests.** Backend: `test_voice_consent.py` (the service), `test_consent_routes.py` (the endpoints, the gate, and the recruiter checks), and the config and transcribe route tests. Frontend: `ConsentDialog.test.tsx` (50), `consentText.test.ts` (9, which fail if a disclosure is edited out), and new tests in `useVoiceSettings.test.tsx`, `useVoiceAnswer.test.tsx`, `VoiceControls.test.tsx`, `api.voice.test.ts` and `InterviewChat.test.tsx`. Each part was checked by changing the code on purpose, and a test was added for every change that nothing caught.
 
@@ -703,6 +703,73 @@ An agreement counts only when the stored version is the one in force now. After 
 7. Click **Withdraw**: the microphone is replaced by "Answer by voice", a message says typing still works, and the two database columns are empty. The same curl as in step 3 gives `403` again.
 8. Agree again, then set a new `VOICE_CONSENT_VERSION` in `backend/.env` and restart the backend. Reload the page: the microphone is gone, and the dialog (opened by "Answer by voice") says the wording was updated.
 9. Agree in one window, open the same interview in a second, and withdraw in the first. Record in the second: the dialog opens and no error line appears.
+
+## Accessibility and language (Task 13)
+
+**Aim and reach.** WCAG 2.2 level AA on three places: the interview screen (with its voice controls), the consent dialog, and the feedback page with its delivery card. Login, registration and the dashboards are not in scope. AA is a target we measured against, not a certificate; the automated tests below read markup, classes and colours, and cannot hear a screen reader or see a focus ring, so the last part is a manual check.
+
+**Shared pieces** (`frontend/src/shared/`)
+
+| File | What it gives |
+|---|---|
+| `a11y.ts` | `FOCUS_RING` (a mint outline for keyboard focus only), `TAP_TARGET` (at least 44 by 44 px), `SPIN` (a spinner that stands still for reduced motion), `prefersReducedMotion()` |
+| `useDocumentTitle.ts` | Sets the page title for a screen and puts the old one back when the screen goes |
+| `contrast.ts` | The WCAG contrast arithmetic and the surfaces text can sit on |
+
+**What each screen does**
+
+| Need | Interview screen | Feedback page and card |
+|---|---|---|
+| Focus visible | A ring on every control: microphone, stop, cancel, dismiss, Answer by voice, Withdraw, both switches, Listen, Play, Leave, End & get feedback, Send answer, See my feedback. The answer box gets a ring as well as its border change | Ring on Workspace, Practise again, Try again, Back to interview, By answer |
+| 44 px target | Every button above. The small Listen icon and the dismiss cross keep their layout size through a negative margin | The same buttons |
+| Names | The answer box is named "Your answer" and described by how to send and start a new line. The role and company line is the level 1 heading. The progress bar is a progress bar ("Question 3 of 6") | A hidden level 1 heading, level 2 headings for each part, a main landmark, the chart described by the full score names |
+| Announcements | One polite live region: "Question 2 of 6." and the question, or "Interview complete." and the closing words; "Your spoken answer was added to the answer box." If the question is being read aloud, only "The interviewer is reading it aloud" is said, so the two voices do not talk over each other | The loading screen is a status; focus moves to the page heading when the result appears, also after Try again |
+| Page title | "Loading interview…", "Interview: role at company", "Interview complete: …" | "Reviewing your interview…", "Your interview feedback", "Couldn't score this interview" |
+| Less motion | Spinners and the progress bar stand still, scrolling to a new message jumps instead of gliding | Spinner, score bars and the arrow of By answer stand still |
+| Steady layout | The row of switches is at least one switch tall, so it does not jump when the notice or Play button comes and goes (open item 32) | — |
+
+**Colours.** `contrast.test.ts` reads the class strings of the six files that draw these screens and fails if any text colour is under 4.5 : 1 against what it sits on (dark text on a button is measured against that button, its hover colour included), if the focus ring or the edge of the answer box is under 3 : 1, or if a colour the feedback page draws in script is too faint. Four things failed when it first ran and were changed:
+
+| Where | Before | After |
+|---|---|---|
+| Answer box placeholder | `#8996AD` at 60%: 3.0 : 1 | solid `#8996AD`: 6.3 : 1 |
+| Delivery card, how the numbers were worked out | `#8996AD` at 70%: 3.7 : 1 | solid `#8996AD`: 6.3 : 1 |
+| Feedback loading screen, "usually takes 5–10 seconds" | `#8996AD` at 60%: 3.0 : 1 | solid `#8996AD`: 6.3 : 1 |
+| Edge of the answer box | white at 8%: 1.1 : 1 | `#66728A`: 3.6 : 1 (turns mint on focus) |
+
+Disabled controls are exempt from the rule and are not measured.
+
+**Language.** Voice is English only: the Whisper hint (`LANGUAGE` in `speech_service.py`), the browser voice (`SPEECH_LANG` in `speechSupport.ts`), Orpheus and the filler-word list are English (open item 37). The screen now says so: "Voice understands English only." sits beside the microphone while it is idle (`ENGLISH_ONLY` in `voiceMessages.ts`). It is not in the consent wording, so `VOICE_CONSENT_VERSION` did not change. The page itself has `lang="en"`. Nothing detects another language: Whisper told to expect English will write something, and it may be wrong.
+
+**Spoken words that may be wrong.** While the answer box holds words that were spoken, a line under it says: "Voice can mishear. Read your answer and fix any words before you send it." (`CHECK_SPOKEN`). It is also part of the answer box's description, so a screen reader reads it when focus lands there after a recording. It goes when the box is emptied or the answer is sent, and comes back with the words if sending fails. A candidate who types most of an answer and speaks one sentence still sees it, since the words are mixed.
+
+**What the tests prove, and what they cannot.** Frontend, in `a11y.test.ts`, `useDocumentTitle.test.ts`, `contrast.test.ts` and new tests in `VoiceControls`, `InterviewChat`, `InterviewFeedback`, `DeliveryCard` and `voiceMessages`: the classes on each control in each state, the names, descriptions, headings and landmarks, the text of each announcement, the tab order, where focus lands, the page titles, the contrast of every colour. Not covered: what a screen reader says, whether a ring really shows and is not cut off, whether a 44 px target feels right, how the page looks at 200% or 400% zoom, and what Safari and Firefox do with focus. Enter and Space on a button are not tested either (jsdom turns neither into a click); they work because each control is a real `button`.
+
+**Manual check** (backend and frontend running, a candidate who has agreed to be recorded, an interview with at least two questions answered, and one with a spoken answer for the feedback card). Note anything that fails as a new open item.
+
+*Keyboard only (no mouse), in Chrome and then Safari.*
+
+1. Tab through the interview screen. The order is: Leave, End & get feedback (after the first answer), the Listen button of each question, Play (only when the browser needs a click), Read questions aloud, Hands-free answers, the answer box, Send answer (skipped while the box is empty), the microphone (or Answer by voice), Cancel (while waiting or recording), Withdraw.
+2. Every stop shows a mint ring that is not cut off by the edge of the screen or a neighbour.
+3. Enter or Space works on each of the switches, Listen, the microphone, Withdraw and By answer.
+4. In the consent dialog Tab and Shift+Tab stay inside, Escape closes it, and focus goes back to the button that opened it (open item 50: check this in Safari and Firefox on macOS).
+5. Shift+Tab backwards from the answer box reaches the switches, and Tab never lands on a hidden control (the By answer list while closed).
+
+*VoiceOver (turn on with Command+F5), in Safari and in Chrome.*
+
+6. Open an interview. The tab title is "Interview: role at company". VoiceOver reads the level 1 heading, and the progress bar as "Interview progress, Question 1 of 6".
+7. Move to the answer box. It reads "Your answer" and then "Press Enter to send. Press Shift and Enter for a new line."
+8. Send an answer with "Read questions aloud" off. Without moving, VoiceOver says "Question 2 of 6." and the question.
+9. Switch "Read questions aloud" on and send another. VoiceOver says "The interviewer is reading it aloud" and the browser voice speaks the question. Note whether VoiceOver talks over the voice (open item 52).
+10. Record an answer. VoiceOver says "Recording started" and, after you stop, "Turning your answer into text", then "Your spoken answer was added to the answer box." Focus is in the box and VoiceOver reads the "Voice can mishear" line as its description. The line is also shown on screen.
+11. Block the microphone in the browser and try again. The error is read as an alert. "Voice understands English only." is shown beside the microphone while idle.
+12. Open the feedback page. Focus lands on the page heading and VoiceOver reads "Your interview feedback". The headings list (open the rotor with Control+Option+U and pick Headings) shows Overall score, Breakdown, How you sounded, What worked and Work on next. The chart is read as an image with the full score names. By answer says expanded and collapsed.
+
+*Zoom, motion and touch.*
+
+13. Browser zoom to 200% and then 400% (a window about 320 px wide): nothing is cut off or overlaps, the switches and the notice stay readable, and nothing needs sideways scrolling except the transcript text itself. If something fails, it is a new open item.
+14. Turn on Reduce motion in macOS System Settings (Accessibility, Display). Spinners stand still, the progress bar and the score bars jump, new messages scroll with a jump.
+15. In the browser's device mode, or on a phone, every control is easy to hit and the Listen icon does not sit under a neighbour.
 
 ## Privacy
 
@@ -733,7 +800,7 @@ An agreement counts only when the stored version is the one in force now. After 
 | 10 | Delivery metrics — **done** | Numbers from word times (pace, filler words, long pauses); only numbers are kept, never audio or text |
 | 11 | Feedback card — **done** | Shows the `delivery` report that `/feedback` returns, on the feedback screen |
 | 12 | Privacy and consent — **done** | Agreement kept on the account and tied to a wording version; `/transcribe` refuses without it; the screen asks first and hands-free waits for it |
-| 13 | Accessibility and language | English only first |
+| 13 | Accessibility and language — **done** | WCAG 2.2 AA on the interview screen, consent dialog and feedback page; English only said on the screen; a note when spoken words may be wrong; a manual screen reader and keyboard check |
 | 14–15 | Unit tests, cross-browser QA | — |
 | 16 | Voice evaluation set (word error rate, latency, LangSmith) | Uses the same measuring approach as the script |
 | 17 | Streaming over WebSocket | Out of scope |
@@ -791,7 +858,7 @@ Each full run spends about 550 of the 3,600 daily Orpheus tokens, so do not run 
 12. **Real microphones.** The hook is tested with fakes only. Check it with a real microphone as soon as Task 8 adds the button, then in Chrome, Firefox, Safari and Edge in Task 15: the format that each browser really records, the size of a 120 s recording (expected to be well under the 10 MiB limit, not measured), that the recording light goes off, and what each browser does when the microphone is blocked.
 13. **Maximum length on the client — done in Task 8.** `useVoiceRecorder` uses 120 s unless told otherwise. `GET …/voice/config` (Task 7) now gives the server's `VOICE_MAX_RECORDING_SECONDS`; **Task 8 must pass it to `useVoiceRecorder`** (and hide the microphone when it is 0), or the server answers `too_long` after a change. *Resolved:* the screen passes `max_recording_seconds` to the recorder and hides the microphone when it is 0 or voice is off.
 14. **Secure context.** The microphone works only on https or localhost. Opening the dev server by its network address (for example from a phone on the same Wi-Fi) shows `unsupported`. Use localhost, or serve https.
-15. **Frontend tests in CI.** The frontend job runs `tsc --noEmit` and ESLint but not `npm test`. Add it once the voice hooks have more tests (the frontend suite now has about 1,450 tests, about 800 of them for voice).
+15. **Frontend tests in CI.** The frontend job runs `tsc --noEmit` and ESLint but not `npm test`. Add it once the voice hooks have more tests (the frontend suite now has about 1,840 tests, about 1,200 of them in `src/voice`).
 16. **Real browser voices.** `useSpeech` is tested with fakes only. Check in Chrome, Firefox, Safari and Edge (Task 8 for a first look, Task 15 for all): which voice `pickVoice` chooses on each system (macOS, Windows, Android, iOS), whether Chrome really stops a long utterance after about 15 s (the 160-character pieces are meant to keep clear of it), whether the 8 s start and the 0.4 s per character watch times are right for slow network voices, and what a browser does when two pages speak at once.
 17. **Autoplay.** Which browsers refuse the browser voice, or a clip whose `play()` comes after the network wait, before any click. The hook only reports `blocked`; whether the Play button appears at the right moment is checked in Task 8. *Task 8:* the screen shows the notice with a Play button when `blocked` is set, and reads a waiting question once on opening; check in each browser (Task 15) that the Play button appears when the browser refuses.
 18. **Orpheus in the app.** The Orpheus path of `useSpeech` needs one real `/speak` run (open item 1, with `VOICE_TTS_PROVIDER=orpheus`). Check that a clip plays, that a second reading makes no request, and how often the 15 s wait is hit: a question of three chunks may take about 4 s, but the real latency under load is not measured.
@@ -807,28 +874,33 @@ Each full run spends about 550 of the 3,600 daily Orpheus tokens, so do not run 
 28. **Detector numbers are guesses until tried on real rooms.** 1.8 s of quiet, 150 ms to start, a threshold of 0.02 and a ratio of three come from reasoning and fake audio, not from real answers. Check with real microphones in quiet and noisy rooms (Task 15), and with slow or hesitant speakers: a pause for thought of more than 1.8 s ends the answer (the candidate can click the microphone again and the words are added). The numbers are options, so a change is small.
 29. **The room is measured once.** The background noise is taken in the first 300 ms. A room that gets much louder later is not measured again, so a noisy start can end an answer late and a quiet start in a room that becomes noisy can fail to end it (the candidate stops it by hand).
 30. **iOS Safari and automatic microphone use.** Safari may refuse `getUserMedia` or an audio context that did not start from a click, and Web Audio may stay suspended. When the audio context does not run the volume meter and pause detection are off (the 2 s check) and the microphone button works as before; whether the automatic opening itself works on iOS is checked in Task 15.
-31. **The Listen tap target is 28 px.** Too small for a phone (guideline: 44 px). Task 13.
-32. **The row of switches changes height a little** when the notice line or the Play button appears (cosmetic).
+31. **The Listen tap target is 28 px.** Too small for a phone (guideline: 44 px). *Resolved in Task 13:* the button is pressed over 44 px and takes the room of 28 through a negative margin. Check on a phone that it does not sit under a neighbour (manual check, step 15).
+32. **The row of switches changes height a little** when the notice line or the Play button appears (cosmetic). *Resolved in Task 13:* the row is at least one switch tall. A long notice on a very narrow screen can still wrap to a second line.
 33. **The microphone is not reopened after "nobody spoke".** Deliberate, so the page does not keep listening to an empty room; the candidate clicks it again.
 34. **Real timing of the 300 ms pause** (and echo of the end of the question into the microphone on speakers) is not measured; the recorder asks for echo cancellation, but a loud speaker and a close microphone could still catch the last word of the question. Check with speakers in Task 15.
 
 35. **Delivery thresholds are first guesses.** 10 words and 5 s for a pace, 400 wpm as a fault, 1.5 s for a long pause and the filler list were set from reasoning and made-up word times, not from real answers. Calibrate on real recordings in Task 16 (the golden set), and check how Whisper's word times behave on pauses, on fast speech and on a noisy room.
 36. **The filler counts are a lower bound.** Whisper often leaves out um and uh when it writes the text. Check on real speech how many are missing; the feedback card says "at least" and says that there may be more (done in Task 11).
-37. **English only.** The filler list, the "you know" and "I mean" rules and the Whisper language hint are English. Another language would need its own list (Task 13 covers language).
+37. **English only.** The filler list, the "you know" and "I mean" rules and the Whisper language hint are English. Another language would need its own list. *Task 13:* the screen now says "Voice understands English only." beside the microphone and the reading voices are English too. Nothing detects another language, so a candidate who speaks one gets whatever Whisper writes, with the "Voice can mishear" line under it. Supporting another language is a product decision, not an accessibility one.
 38. **A spoken answer needs a valid clip id.** If the word times or Redis fail, the answer is treated as typed and the evaluator gets no "spoken" note, so a misheard technical term could cost a point. Rare, and fail-open on purpose; watch for it in the logs after real use.
 39. **A mixed answer measures only the spoken part.** A candidate who types most of an answer and speaks one sentence gets numbers for that sentence. The card does not show a word count (it would not help the candidate or a recruiter), so a very short spoken part is simply not given a pace (under 10 words or 5 s) and the scope line says how many answers were spoken.
 40. **Redis eviction.** A measurement waits in Redis for up to 2 hours. With `maxmemory` eviction (open item 10) it can be lost before the answer is sent; the answer is then simply not measured.
 41. **Delivery is not shown to a recruiter.** `/feedback` returns it to the candidate. Whether a recruiter may see it (it could be read as a judgement of the person) was a product decision for Task 12. *Decided:* no. The recruiter API has no such field, tests check the recruiter response schemas and sources, and the consent wording tells the candidate so. Reverse it only together with the wording and a new `VOICE_CONSENT_VERSION`.
 42. **The pace guide is general, not ours.** "Roughly 120 to 160 words a minute" is a common rule of thumb for clear speech and is not measured on our candidates. Check it in Task 16 and change the sentence (`PACE_HINT` in `deliveryFormat.ts`) if real interview answers sit elsewhere.
 43. **No verdict on the card, on purpose.** A candidate may want to be told whether a number is high. Add that only after Task 16 has set limits from real recordings, and keep it out of the score.
-44. **The card is checked with a test browser only.** Screen readers, keyboard order and zoom are Task 13; the real page in Chrome, Firefox, Safari and Edge is Task 15.
+44. **The card is checked with a test browser only.** *Task 13:* the heading levels, landmark, tab order, focus ring classes and names are tested; the screen reader, ring and zoom parts are the manual check above. The real page in Chrome, Firefox, Safari and Edge is Task 15.
 45. **The consent wording is a draft.** It was written for this project and has not been checked by anyone who gives legal advice. Have it checked against the data protection rules that apply to your candidates (and the Groq terms) before real candidates use it.
 46. **What Groq does with the audio is not stated.** The wording says Groq "handles it under its own terms". Read the organisation's Groq data and retention terms and settings, and say something more exact in the wording if they allow it (and change the version).
 47. **Withdrawing does not delete.** It stops new recordings. Answers already sent, and the delivery numbers saved with them, stay, and the wording says so. There is no call that deletes a candidate's delivery numbers. Whether there should be is a product and legal question.
 48. **The wording and its version are changed by hand, in two places.** The text is in the frontend (`consentText.ts`) and the version is on the server (`VOICE_CONSENT_VERSION`); nothing joins them. A forgotten bump leaves candidates held to words they did not see. Moving the text to the server, so that the version is its hash, would close this.
 49. **Consent is read from the database every time.** One row, on every settings call and every `/transcribe`, with no cache, so a withdrawal takes effect at once. If the database is down, settings fail (voice stays hidden) and `/transcribe` refuses: deliberate, since a database error is never taken as agreement. Measure the cost only if it ever shows.
-50. **Focus in the dialog is tested in a test browser only.** Safari, and Firefox on macOS, do not focus a button when it is clicked, so "focus goes back to the button that opened it" may land on the page instead. Screen readers and real browsers are Tasks 13 and 15.
+50. **Focus in the dialog is tested in a test browser only.** Safari, and Firefox on macOS, do not focus a button when it is clicked, so "focus goes back to the button that opened it" may land on the page instead. Screen readers are the manual check of Task 13 (step 4); real browsers are Task 15.
 51. **The agreement follows the account, the choices follow the browser.** Agreement is per account; "Hands-free answers" and "Read questions aloud" are per browser (open item 25). A candidate who withdraws and agrees again gets a hands-free choice they made earlier back on, since the switch is shown on when they come back.
+52. **A screen reader and the reading voice can speak at once.** When "Read questions aloud" is on, the live region says only "The interviewer is reading it aloud", to avoid saying the question twice. A screen reader user who has also switched the browser voice on still hears two voices on their own announcements and the question. Check how it sounds (manual check, step 9). If it is bad, the choice could be to switch reading aloud off by default for people who use a screen reader, which the page cannot detect.
+53. **The announcements are untested with a real screen reader.** The live region replaces its text so the same sentence twice is heard twice, and is polite. Whether VoiceOver, NVDA and TalkBack all say it, and in what order against the focus moving to the answer box after a recording, is only known from the manual check, and NVDA and TalkBack are not in it.
+54. **Contrast is measured on the classes, not the finished page.** The test reads colours out of the source and blends the opacity it can see. A colour that comes from a parent, a gradient, an image or the browser's own styles (the focus colour of a native control, a dark mode) is not seen. New colours written as `text-[#...]` or `bg-[#...]` are; named Tailwind colours are not (none is used in these files now).
+55. **Zoom and small screens are not tested.** The 200% and 400% checks (WCAG reflow) are manual. It is not known whether the interview header (Leave, the title, End & get feedback, with 32 px of padding each side) fits a 320 px window.
+56. **The pages outside the three are not covered.** Login, registration, the dashboards and the recruiter screens have not had this pass. They use the same colours, so the contrast is likely close, but the focus rings, headings and titles have not been added there.
 
 ## Sources (read 2026-11-25)
 
@@ -839,6 +911,7 @@ Each full run spends about 550 of the 3,600 daily Orpheus tokens, so do not run 
 
 ## Changelog
 
+- 2026-12-17: Task 13 added accessibility and language (WCAG 2.2 AA for the interview screen, the consent dialog and the feedback page with its delivery card), in five steps. Shared pieces `a11y.ts`, `useDocumentTitle.ts` and `contrast.ts`. Focus rings and 44 px targets on every control, reduced motion (spinners, progress and score bars, smooth scrolling), a steady row of switches, a name and description for the answer box, one live region for each new question and for spoken words, a progress bar role, headings, a main landmark, page titles and focus on the heading when the feedback appears, a description of the radar chart, and four colours changed to reach 4.5 : 1 (three faint greys and the edge of the answer box). The screen says "Voice understands English only." beside the microphone, and "Voice can mishear…" under the answer box while it holds spoken words. A manual check with the keyboard, VoiceOver, zoom and reduced motion was added. No backend or API change, and no new consent version. Open items 31 and 32 are resolved and 37, 44 and 50 updated; 52 to 56 are new.
 - 2026-11-25: First version. Free-tier voice stack chosen.
 - 2026-11-25: Measured numbers added. Orpheus costs one token per character, and half its clips were nearly silent; the Orpheus terms must be accepted in the Groq console before first use (done for this organisation).
 - 2026-11-26: Task 2 added the quota and cost guard (`voice_quota_service.py`) and the `VOICE_*` quota settings.
