@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import toast from 'react-hot-toast'
 import { ArrowLeft, ArrowRight, Loader2, Send } from 'lucide-react'
 import { candidateAPI, MAX_VOICE_CLIPS, type InterviewMessage } from '../services/api'
 import { FOCUS_RING, SPIN, TAP_TARGET, prefersReducedMotion } from '../shared/a11y'
 import { errorMessage, errorStatus } from '../shared/errors'
+import { useDocumentTitle } from '../shared/useDocumentTitle'
 import { Notice, SourceList } from '../shared/Sources'
 import { readOpening, type OpeningMaterial } from '../shared/sourceHelpers'
 import { ConsentDialog } from '../voice/ConsentDialog'
@@ -49,6 +50,14 @@ export default function InterviewChat() {
   const [draft, setDraft] = useState('')
   const [loading, setLoading] = useState(true)
   const [sending, setSending] = useState(false)
+  // What a screen reader is told when something changes that it cannot see: a new question,
+  // the words of a recording. `n` makes the same sentence said twice be heard twice.
+  const [announcement, setAnnouncement] = useState({ text: '', n: 0 })
+  const announce = useCallback(
+    (text: string) => setAnnouncement((a) => ({ text, n: a.n + 1 })),
+    [],
+  )
+  const hintId = useId()
   const bottomRef = useRef<HTMLDivElement>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
 
@@ -236,12 +245,16 @@ export default function InterviewChat() {
     }
     const current = draftRef.current
     const joined = current.trim() === '' ? text : `${current.trimEnd()} ${text}`
-    if (joined.length > DRAFT_LIMIT) {
-      toast('The answer box is full, so the end of the spoken words was left out.')
-    }
+    const full = joined.length > DRAFT_LIMIT
+    if (full) toast('The answer box is full, so the end of the spoken words was left out.')
+    announce(
+      full
+        ? 'Your spoken answer was added to the answer box, but the box is full, so the end was left out.'
+        : 'Your spoken answer was added to the answer box.',
+    )
     setDraft(joined.slice(0, DRAFT_LIMIT))
     textareaRef.current?.focus()
-  }, [])
+  }, [announce])
 
   // The server refused a recording because the agreement is missing (it was withdrawn in
   // another window, say): ask for it again instead of showing an error.
@@ -330,6 +343,16 @@ export default function InterviewChat() {
       const { data } = await candidateAPI.respondToInterview(sessionId, text, clipIds)
       readNext.current = true
       setMessages((m) => [...m, { role: 'interviewer', content: data.question }])
+      // Said once, after the answer was sent. A voice that is about to read the question
+      // would say it twice, so a screen reader is only told that it is coming.
+      const lead = data.session_complete
+        ? 'Interview complete.'
+        : `Question ${data.question_number} of ${data.max_questions}.`
+      announce(
+        voice.readAloud && speech.supported
+          ? `${lead} The interviewer is reading it aloud.`
+          : `${lead} ${data.question}`,
+      )
       setMeta((prev) =>
         prev
           ? {
@@ -364,12 +387,21 @@ export default function InterviewChat() {
     }
   }
 
+  useDocumentTitle(
+    loading || !meta
+      ? 'Loading interview…'
+      : `${meta.complete ? 'Interview complete' : 'Interview'}: ${meta.role} at ${meta.company}`,
+  )
+
   const answered = messages.filter((m) => m.role === 'candidate').length
   const canFinishEarly = answered > 0 && meta !== null && !meta.complete
 
   if (loading || !meta) {
     return (
-      <div className="min-h-screen bg-[#0B1220] text-[#8996AD] flex items-center justify-center gap-3">
+      <div
+        role="status"
+        className="min-h-screen bg-[#0B1220] text-[#8996AD] flex items-center justify-center gap-3"
+      >
         <Loader2 size={20} className={SPIN} />
         Loading interview…
       </div>
@@ -391,6 +423,9 @@ export default function InterviewChat() {
           onClose={closeConsent}
         />
       )}
+      <div role="status" aria-live="polite" aria-atomic="true" className="sr-only" data-testid="announcements">
+        {announcement.n > 0 && <p key={announcement.n}>{announcement.text}</p>}
+      </div>
       {/* ── Header ────────────────────────────────────────── */}
       <header className="border-b border-white/[0.06] px-8 py-4 flex items-center justify-between gap-4 shrink-0">
         <button
@@ -401,9 +436,9 @@ export default function InterviewChat() {
           Leave
         </button>
         <div className="text-center min-w-0">
-          <div className="text-sm truncate" style={SERIF}>
+          <h1 className="text-sm font-normal truncate" style={SERIF}>
             {meta.role} · {meta.company}
-          </div>
+          </h1>
           <div className="text-[10px] tracking-[0.2em] uppercase text-[#8996AD] mt-0.5">
             {meta.complete
               ? 'Interview complete'
@@ -421,7 +456,19 @@ export default function InterviewChat() {
           <span className="w-24" />
         )}
       </header>
-      <div className="h-px bg-white/[0.06] shrink-0">
+      <div
+        role="progressbar"
+        aria-label="Interview progress"
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={progress}
+        aria-valuetext={
+          meta.complete
+            ? 'Interview complete'
+            : `Question ${meta.questionNumber} of ${meta.maxQuestions}`
+        }
+        className="h-px bg-white/[0.06] shrink-0"
+      >
         <div
           className="h-px bg-[#7CFFC4] transition-all duration-500 motion-reduce:transition-none"
           style={{ width: `${progress}%` }}
@@ -508,9 +555,14 @@ export default function InterviewChat() {
                   disabled={sending}
                   rows={3}
                   maxLength={DRAFT_LIMIT}
+                  aria-label="Your answer"
+                  aria-describedby={hintId}
                   placeholder="Type your answer…  (Enter to send, Shift+Enter for a new line)"
                   className="flex-1 resize-none bg-[#0B1220] border border-white/[0.08] focus:border-[#7CFFC4] focus:ring-1 focus:ring-[#7CFFC4] outline-none rounded p-3 text-sm placeholder:text-[#8996AD]/60 transition-colors disabled:opacity-50"
                 />
+                <p id={hintId} className="sr-only">
+                  Press Enter to send. Press Shift and Enter for a new line.
+                </p>
                 <button
                   onClick={() => void handleSend()}
                   disabled={!draft.trim() || sending}

@@ -2204,3 +2204,267 @@ describe('spinners and smooth movement stand aside for less motion', () => {
     })
   })
 })
+
+// ── Names, announcements and page titles (task 13) ────────────────────────────
+//
+// A screen reader cannot be run in jsdom. These tests check what it would be given: the
+// name and description of the answer box, the text of the live region, the progress bar's
+// values and the page title. Whether it all sounds right is part of the manual VoiceOver check.
+
+const announced = () => screen.getByTestId('announcements')
+const said = () => announced().textContent
+
+describe('the answer box has a name and a description', () => {
+  it('is named "Your answer", not only by its placeholder', async () => {
+    await open({ config: 'fails' })
+
+    expect(screen.getByRole('textbox', { name: 'Your answer' })).toBe(box())
+  })
+
+  it('is described by how to send and how to start a new line', async () => {
+    await open({ config: 'fails' })
+
+    const id = box().getAttribute('aria-describedby')!
+    const hint = document.getElementById(id)!
+
+    expect(hint.textContent).toBe('Press Enter to send. Press Shift and Enter for a new line.')
+    expect(classesOf(hint)).toContain('sr-only')
+  })
+})
+
+describe('what a screen reader is told when the interview moves on', () => {
+  it('has one polite live region, which starts empty', async () => {
+    await open({ config: 'fails' })
+
+    expect(announced().getAttribute('role')).toBe('status')
+    expect(announced().getAttribute('aria-live')).toBe('polite')
+    expect(announced().getAttribute('aria-atomic')).toBe('true')
+    expect(classesOf(announced())).toContain('sr-only')
+    expect(said()).toBe('')
+  })
+
+  it('says nothing when the page opens, even when a question is read aloud', async () => {
+    await open({ remembered: true })
+
+    expect(sp.speak).toHaveBeenCalledTimes(1)
+    expect(said()).toBe('')
+  })
+
+  it('tells which question has come and what it says', async () => {
+    vi.spyOn(candidateAPI, 'respondToInterview').mockResolvedValue(reply())
+    await open({ config: 'fails' })
+    type('My answer')
+
+    fireEvent.click(send())
+
+    await screen.findByText(QUESTION_2)
+    expect(said()).toBe(`Question 2 of 6. ${QUESTION_2}`)
+  })
+
+  it('does not say the question again when it is read aloud', async () => {
+    vi.spyOn(candidateAPI, 'respondToInterview').mockResolvedValue(reply())
+    await open({ remembered: true })
+    type('My answer')
+
+    fireEvent.click(send())
+
+    await screen.findByText(QUESTION_2)
+    expect(said()).toBe('Question 2 of 6. The interviewer is reading it aloud.')
+  })
+
+  it('says the question when reading aloud is on but this browser has no voice', async () => {
+    sp.supported = false
+    vi.spyOn(candidateAPI, 'respondToInterview').mockResolvedValue(reply())
+    await open({ remembered: true })
+    type('My answer')
+
+    fireEvent.click(send())
+
+    await screen.findByText(QUESTION_2)
+    expect(said()).toBe(`Question 2 of 6. ${QUESTION_2}`)
+  })
+
+  it('says the interview is complete, with the closing words', async () => {
+    vi.spyOn(candidateAPI, 'respondToInterview').mockResolvedValue(
+      reply({ question: 'Thank you, that is all.', session_complete: true, question_number: 6 }),
+    )
+    await open({ config: 'fails' })
+    type('My last answer')
+
+    fireEvent.click(send())
+
+    await screen.findByText('Thank you, that is all.')
+    expect(said()).toBe('Interview complete. Thank you, that is all.')
+  })
+
+  it('says only that the closing words are read aloud, when they are', async () => {
+    vi.spyOn(candidateAPI, 'respondToInterview').mockResolvedValue(
+      reply({ question: 'Thank you, that is all.', session_complete: true, question_number: 6 }),
+    )
+    await open({ remembered: true })
+    type('My last answer')
+
+    fireEvent.click(send())
+
+    await screen.findByText('Thank you, that is all.')
+    expect(said()).toBe('Interview complete. The interviewer is reading it aloud.')
+  })
+
+  it('says nothing when the answer could not be sent', async () => {
+    vi.spyOn(candidateAPI, 'respondToInterview').mockRejectedValue(new Error('down'))
+    await open({ config: 'fails' })
+    type('My answer')
+
+    fireEvent.click(send())
+
+    await waitFor(() => expect(box().value).toBe('My answer'))
+    expect(said()).toBe('')
+  })
+})
+
+describe('what a screen reader is told about spoken words', () => {
+  it('says the words were added to the answer box', async () => {
+    await open()
+
+    act(() => av.options!.onText('I rolled back the deploy.', null))
+
+    expect(said()).toBe('Your spoken answer was added to the answer box.')
+  })
+
+  it('says it again for the next recording, as a new message', async () => {
+    await open()
+    act(() => av.options!.onText('One.', null))
+    const first = announced().querySelector('p')
+
+    act(() => av.options!.onText('Two.', null))
+    const second = announced().querySelector('p')
+
+    expect(second?.textContent).toBe('Your spoken answer was added to the answer box.')
+    expect(second).not.toBe(first)
+    expect(announced().querySelectorAll('p')).toHaveLength(1)
+  })
+
+  it('says the end was left out when the box is full', async () => {
+    await open()
+    type('x'.repeat(3990))
+
+    act(() => av.options!.onText('y'.repeat(50), null))
+
+    expect(said()).toBe(
+      'Your spoken answer was added to the answer box, but the box is full, so the end was left out.',
+    )
+  })
+
+  it('does not say the box is full when the words fit exactly', async () => {
+    await open()
+    type('x'.repeat(3990))
+
+    act(() => av.options!.onText('y'.repeat(9), null))
+
+    expect(said()).toBe('Your spoken answer was added to the answer box.')
+  })
+})
+
+describe('the progress bar', () => {
+  const bar = () => screen.getByRole('progressbar', { name: 'Interview progress' })
+
+  it('has a name, a range and the question it is at', async () => {
+    await open({ config: 'fails' })
+
+    expect(bar().getAttribute('aria-valuemin')).toBe('0')
+    expect(bar().getAttribute('aria-valuemax')).toBe('100')
+    expect(bar().getAttribute('aria-valuenow')).toBe('0')
+    expect(bar().getAttribute('aria-valuetext')).toBe('Question 1 of 6')
+  })
+
+  it('moves on with the questions', async () => {
+    vi.spyOn(candidateAPI, 'respondToInterview').mockResolvedValue(reply())
+    await open({ config: 'fails', session: { question_number: 3 } })
+    expect(bar().getAttribute('aria-valuenow')).toBe('33')
+    expect(bar().getAttribute('aria-valuetext')).toBe('Question 3 of 6')
+    type('My answer')
+
+    fireEvent.click(send())
+
+    await screen.findByText(QUESTION_2)
+    expect(bar().getAttribute('aria-valuenow')).toBe('17')
+    expect(bar().getAttribute('aria-valuetext')).toBe('Question 2 of 6')
+  })
+
+  it('is full, and says so, when the interview is complete', async () => {
+    await open({
+      config: 'fails',
+      session: { session_complete: true, messages: [interviewer(QUESTION_1), candidate('A'), interviewer('Thanks.')] },
+    })
+
+    expect(bar().getAttribute('aria-valuenow')).toBe('100')
+    expect(bar().getAttribute('aria-valuetext')).toBe('Interview complete')
+  })
+})
+
+describe('the name of the screen', () => {
+  beforeEach(() => {
+    document.title = 'The app'
+  })
+  afterEach(() => {
+    document.title = ''
+  })
+
+  it('is a level 1 heading with the role and the company', async () => {
+    await open({ config: 'fails' })
+
+    expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('Backend Engineer · Amazon')
+  })
+
+  it('is the page title, with the role and the company', async () => {
+    await open({ config: 'fails' })
+
+    expect(document.title).toBe('Interview: Backend Engineer at Amazon')
+  })
+
+  it('says when the interview is complete', async () => {
+    await open({
+      config: 'fails',
+      session: { session_complete: true, messages: [interviewer(QUESTION_1), candidate('A'), interviewer('Thanks.')] },
+    })
+
+    expect(document.title).toBe('Interview complete: Backend Engineer at Amazon')
+  })
+
+  it('changes when the last answer completes the interview', async () => {
+    vi.spyOn(candidateAPI, 'respondToInterview').mockResolvedValue(
+      reply({ question: 'Thank you, that is all.', session_complete: true, question_number: 6 }),
+    )
+    await open({ config: 'fails' })
+    type('My last answer')
+
+    fireEvent.click(send())
+
+    await screen.findByText('Thank you, that is all.')
+    expect(document.title).toBe('Interview complete: Backend Engineer at Amazon')
+  })
+
+  it('goes back to the title of the app when the screen is left', async () => {
+    const view = await open({ config: 'fails' })
+
+    view.unmount()
+
+    expect(document.title).toBe('The app')
+  })
+
+  it('names the loading screen, which a screen reader hears as a status', async () => {
+    vi.spyOn(candidateAPI, 'getVoiceConfig').mockReturnValue(new Promise(() => {}))
+    vi.spyOn(candidateAPI, 'getInterviewSession').mockReturnValue(new Promise(() => {}))
+
+    render(
+      <MemoryRouter initialEntries={[`/candidate/interview/${SESSION}`]} future={ROUTER_FUTURE}>
+        <Routes>
+          <Route path="/candidate/interview/:sessionId" element={<InterviewChat />} />
+        </Routes>
+      </MemoryRouter>,
+    )
+
+    expect(screen.getByRole('status').textContent).toBe('Loading interview…')
+    expect(document.title).toBe('Loading interview…')
+  })
+})
