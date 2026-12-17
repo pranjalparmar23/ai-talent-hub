@@ -9,6 +9,8 @@
  *   voice.maxRecordingSeconds // for useVoiceRecorder
  *   voice.readAloud / voice.setReadAloud(true)
  *   voice.handsFree / voice.setHandsFree(true)
+ *   voice.canRecord      // the mic may record (available, and the candidate agreed)
+ *   voice.consentGiven / voice.giveConsent() / voice.withdrawConsent()
  *
  * The server's settings (GET /candidate/voice/config) are asked once when the screen
  * opens. If the answer does not come, or is not what we expect, voice stays hidden and
@@ -18,11 +20,18 @@
  * Hands-free (task 9) is remembered the same way, and is off by default for the same
  * reason: the microphone never opens by itself until the candidate has asked for it.
  *
+ * Recording needs the candidate's agreement (task 12). The server keeps it for the account
+ * and sends it with the settings: `consentGiven`. Until it is given `canRecord` is false,
+ * and so is hands-free, whatever was chosen before, so the microphone never opens without
+ * it. `giveConsent` and `withdrawConsent` ask the server and change the state only when it
+ * says yes. Reading questions aloud needs no agreement.
+ *
  * See docs/architecture/voice.md ("Voice controls").
  */
 
-import { useCallback, useEffect, useState } from 'react'
-import { candidateAPI, type VoiceConfig } from '../services/api'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { voiceError } from '../shared/errors'
+import { candidateAPI, type VoiceConfig, type VoiceConsent } from '../services/api'
 import type { SpeechProvider } from './useSpeech'
 
 /** The key of the remembered choice. It holds "1" or "0", nothing else. */
@@ -31,6 +40,15 @@ export const READ_ALOUD_KEY = 'voice.readAloud'
 export const HANDS_FREE_KEY = 'voice.handsFree'
 
 export type VoiceSettingsStatus = 'loading' | 'ready' | 'unavailable'
+
+/**
+ * How asking to agree ended:
+ *   given    the server recorded the agreement
+ *   changed  the wording changed while the candidate was reading it: the new wording is
+ *            loaded (`consentVersion`), and the candidate has to read it and agree again
+ *   failed   nothing was recorded (no answer, a refusal, or the settings are not loaded)
+ */
+export type ConsentOutcome = 'given' | 'changed' | 'failed'
 
 export interface VoiceSettings {
   status: VoiceSettingsStatus
@@ -48,24 +66,71 @@ export interface VoiceSettings {
   setReadAloud: (on: boolean) => void
   /**
    * Hands-free answers: the microphone opens after each question and stops on a pause.
-   * Chosen by the candidate, and the microphone is available.
+   * Chosen by the candidate, the microphone is available, and the candidate has agreed
+   * to being recorded.
    */
   handsFree: boolean
   /** Remember the choice. */
   setHandsFree: (on: boolean) => void
+  /** The candidate has agreed to the wording in force now. False until the server says so. */
+  consentGiven: boolean
+  /** They agreed to an older wording and must agree again. */
+  consentOutdated: boolean
+  /** The wording in force now, to be sent back with the agreement. '' until it is known. */
+  consentVersion: string
+  /** A call to agree or to withdraw is waiting for the server. */
+  consentBusy: boolean
+  /**
+   * The microphone may record: it is available and the candidate has agreed. When the
+   * microphone is available but this is false, the button should ask for the agreement.
+   */
+  canRecord: boolean
+  /** Agree to the wording in `consentVersion`. Never throws. */
+  giveConsent: () => Promise<ConsentOutcome>
+  /** Withdraw. True when the server took the agreement back. Never throws. */
+  withdrawConsent: () => Promise<boolean>
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+/** The server's word on the agreement as a VoiceConsent, or null when it is not in shape. */
+export function normalizeConsent(data: unknown): VoiceConsent | null {
+  if (!isRecord(data)) return null
+  if (typeof data.given !== 'boolean') return null
+  if (typeof data.version !== 'string' || data.version.trim() === '') return null
+  return {
+    given: data.given,
+    version: data.version,
+    accepted_at: typeof data.accepted_at === 'string' ? data.accepted_at : null,
+    outdated: data.outdated === true,
+  }
 }
 
 /** The server's answer as a VoiceConfig, or null when it is not in the shape we expect. */
 export function normalizeVoiceConfig(data: unknown): VoiceConfig | null {
-  if (typeof data !== 'object' || data === null || Array.isArray(data)) return null
-  const raw = data as Record<string, unknown>
+  if (!isRecord(data)) return null
+  const raw = data
   const seconds = raw.max_recording_seconds
   if (typeof raw.enabled !== 'boolean') return null
   if (typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds < 0) return null
+  const consent = normalizeConsent(raw.consent)
+  if (!consent) return null
   return {
     enabled: raw.enabled,
     tts_provider: raw.tts_provider === 'orpheus' ? 'orpheus' : 'browser',
     max_recording_seconds: Math.floor(seconds),
+    consent,
+  }
+}
+
+/** Ask for the settings again. Null when the call fails or the answer is not in shape. */
+async function fetchConfig(): Promise<VoiceConfig | null> {
+  try {
+    return normalizeVoiceConfig((await candidateAPI.getVoiceConfig()).data)
+  } catch {
+    return null
   }
 }
 
@@ -95,6 +160,23 @@ export function useVoiceSettings(): VoiceSettings {
   const [loaded, setLoaded] = useState<Loaded>({ status: 'loading', config: null })
   const [chosen, setChosen] = useState(() => readChoice(READ_ALOUD_KEY))
   const [chosenHandsFree, setChosenHandsFree] = useState(() => readChoice(HANDS_FREE_KEY))
+  const [consentBusy, setConsentBusy] = useState(false)
+  // What the callbacks below read, so that they can keep the same identity on every render.
+  const configRef = useRef<VoiceConfig | null>(null)
+  const mounted = useRef(true)
+  const giving = useRef<Promise<ConsentOutcome> | null>(null)
+  const withdrawing = useRef<Promise<boolean> | null>(null)
+
+  useEffect(() => {
+    configRef.current = loaded.config
+  }, [loaded.config])
+
+  useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+    }
+  }, [])
 
   useEffect(() => {
     let cancelled = false
@@ -120,10 +202,77 @@ export function useVoiceSettings(): VoiceSettings {
     writeChoice(HANDS_FREE_KEY, on)
   }, [])
 
+  const setConsent = useCallback((consent: VoiceConsent) => {
+    if (!mounted.current) return
+    setLoaded((now) => (now.config ? { ...now, config: { ...now.config, consent } } : now))
+  }, [])
+
+  const giveConsent = useCallback((): Promise<ConsentOutcome> => {
+    if (giving.current) return giving.current
+    const version = configRef.current?.consent.version ?? ''
+    if (version === '') return Promise.resolve('failed')
+
+    const run = async (): Promise<ConsentOutcome> => {
+      try {
+        const response = await candidateAPI.giveVoiceConsent(version)
+        const consent = normalizeConsent(response.data)
+        if (!consent || !consent.given) return 'failed'
+        setConsent(consent)
+        return 'given'
+      } catch (error) {
+        if ((await voiceError(error)).code !== 'consent_version_changed') return 'failed'
+        // The wording changed while the candidate was reading: load the new one.
+        const fresh = await fetchConfig()
+        if (!fresh) return 'failed'
+        if (mounted.current) setLoaded({ status: 'ready', config: fresh })
+        return fresh.consent.given ? 'given' : 'changed'
+      }
+    }
+
+    setConsentBusy(true)
+    const promise = run().finally(() => {
+      giving.current = null
+      if (mounted.current) setConsentBusy(false)
+    })
+    giving.current = promise
+    return promise
+  }, [setConsent])
+
+  const withdrawConsent = useCallback((): Promise<boolean> => {
+    if (withdrawing.current) return withdrawing.current
+
+    const run = async (): Promise<boolean> => {
+      try {
+        const response = await candidateAPI.withdrawVoiceConsent()
+        const consent = normalizeConsent(response.data)
+        if (consent) {
+          setConsent(consent)
+          return !consent.given
+        }
+        // The server said yes but not in a shape we can read: it did withdraw.
+        const now = configRef.current?.consent
+        if (now) setConsent({ ...now, given: false, accepted_at: null, outdated: false })
+        return true
+      } catch {
+        return false
+      }
+    }
+
+    setConsentBusy(true)
+    const promise = run().finally(() => {
+      withdrawing.current = null
+      if (mounted.current) setConsentBusy(false)
+    })
+    withdrawing.current = promise
+    return promise
+  }, [setConsent])
+
   const config = loaded.config
   const enabled = config?.enabled === true
   const maxRecordingSeconds = config?.max_recording_seconds ?? 0
   const micAvailable = enabled && maxRecordingSeconds > 0
+  const consentGiven = config?.consent.given === true
+  const canRecord = micAvailable && consentGiven
 
   return {
     status: loaded.status,
@@ -133,7 +282,14 @@ export function useVoiceSettings(): VoiceSettings {
     maxRecordingSeconds,
     readAloud: enabled && chosen,
     setReadAloud,
-    handsFree: micAvailable && chosenHandsFree,
+    handsFree: canRecord && chosenHandsFree,
     setHandsFree,
+    consentGiven,
+    consentOutdated: config?.consent.outdated === true,
+    consentVersion: config?.consent.version ?? '',
+    consentBusy,
+    canRecord,
+    giveConsent,
+    withdrawConsent,
   }
 }

@@ -95,7 +95,14 @@ const SESSION = 's1'
 const QUESTION_1 = 'Tell me about a time you fixed an outage.'
 const QUESTION_2 = 'How did you find the cause?'
 
-const ON: VoiceConfig = { enabled: true, tts_provider: 'browser', max_recording_seconds: 90 }
+// A candidate who has agreed to be recorded (task 12), so the voice tests below see the
+// microphone as usable. The screen's behaviour without the agreement is tested separately.
+const ON: VoiceConfig = {
+  enabled: true,
+  tts_provider: 'browser',
+  max_recording_seconds: 90,
+  consent: { given: true, version: '2026-12-v1', accepted_at: '2026-12-17T09:30:15Z', outdated: false },
+}
 
 const interviewer = (content: string): InterviewMessage => ({ role: 'interviewer', content })
 const candidate = (content: string): InterviewMessage => ({ role: 'candidate', content })
