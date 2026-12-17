@@ -21,7 +21,7 @@ import { FOCUS_RING, SPIN, TAP_TARGET } from '../shared/a11y'
 import type { AudioLevel } from './useAudioLevel'
 import type { Speech, SpeechStatus } from './useSpeech'
 import type { VoiceAnswer } from './useVoiceAnswer'
-import { recordingAnnouncement, recordingHint, speechNotice } from './voiceMessages'
+import { ENGLISH_ONLY, recordingAnnouncement, recordingHint, speechNotice } from './voiceMessages'
 
 const MUTED = 'text-[#8996AD]'
 const ROUND_BUTTON =
@@ -124,6 +124,8 @@ export function AnswerVoice({ voice, disabled = false }: AnswerVoiceProps) {
         {status === 'recording' && level.available && <VolumeMeter level={level} />}
 
         {hint && <span className={`text-xs ${MUTED}`}>{hint}</span>}
+
+        {status === 'idle' && <span className={`text-xs ${MUTED}`}>{ENGLISH_ONLY}</span>}
 
         {busy && (
           <button

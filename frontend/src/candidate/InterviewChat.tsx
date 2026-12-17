@@ -12,6 +12,7 @@ import { ConsentDialog } from '../voice/ConsentDialog'
 import { useSpeech } from '../voice/useSpeech'
 import { useVoiceAnswer, type VoiceAnswer } from '../voice/useVoiceAnswer'
 import { useVoiceSettings } from '../voice/useVoiceSettings'
+import { CHECK_SPOKEN } from '../voice/voiceMessages'
 import {
   AnswerVoice,
   ConsentPrompt,
@@ -58,6 +59,10 @@ export default function InterviewChat() {
     [],
   )
   const hintId = useId()
+  const spokenId = useId()
+  // The answer box holds words that were spoken. Speech to text can mishear, so a note asks
+  // the candidate to read them. It goes when the box is emptied or the answer is sent.
+  const [hasSpoken, setHasSpoken] = useState(false)
   const bottomRef = useRef<HTMLDivElement>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
 
@@ -253,6 +258,7 @@ export default function InterviewChat() {
         : 'Your spoken answer was added to the answer box.',
     )
     setDraft(joined.slice(0, DRAFT_LIMIT))
+    setHasSpoken(true)
     textareaRef.current?.focus()
   }, [announce])
 
@@ -335,8 +341,10 @@ export default function InterviewChat() {
     const clipIds = clips.current
     clips.current = []
 
+    const wasSpoken = hasSpoken
     setSending(true)
     setDraft('')
+    setHasSpoken(false)
     setMessages((m) => [...m, { role: 'candidate', content: text }])
 
     try {
@@ -367,6 +375,7 @@ export default function InterviewChat() {
       // Roll back the optimistic message and give the answer back to the user.
       setMessages((m) => m.slice(0, -1))
       setDraft(text)
+      setHasSpoken(wasSpoken)
       // Only if nothing has been recorded since: those clips are newer and are already kept.
       if (clips.current.length === 0) clips.current = clipIds
       if (errorStatus(err) === 409) {
@@ -548,7 +557,10 @@ export default function InterviewChat() {
                   onChange={(e) => {
                     // An emptied box starts a new answer: the recordings that were in it
                     // are not part of what is typed next.
-                    if (e.target.value.trim() === '') clips.current = []
+                    if (e.target.value.trim() === '') {
+                      clips.current = []
+                      setHasSpoken(false)
+                    }
                     setDraft(e.target.value)
                   }}
                   onKeyDown={handleKeyDown}
@@ -556,7 +568,7 @@ export default function InterviewChat() {
                   rows={3}
                   maxLength={DRAFT_LIMIT}
                   aria-label="Your answer"
-                  aria-describedby={hintId}
+                  aria-describedby={hasSpoken ? `${hintId} ${spokenId}` : hintId}
                   placeholder="Type your answer…  (Enter to send, Shift+Enter for a new line)"
                   className="flex-1 resize-none bg-[#0B1220] border border-[#66728A] focus:border-[#7CFFC4] focus:ring-1 focus:ring-[#7CFFC4] outline-none rounded p-3 text-sm placeholder:text-[#8996AD] transition-colors disabled:opacity-50"
                 />
@@ -572,6 +584,11 @@ export default function InterviewChat() {
                   <Send size={16} />
                 </button>
               </div>
+              {hasSpoken && (
+                <p id={spokenId} className="mt-2 text-xs text-[#8996AD]">
+                  {CHECK_SPOKEN}
+                </p>
+              )}
               {voice.micAvailable && (
                 <div className="mt-3">
                   {voice.canRecord ? (

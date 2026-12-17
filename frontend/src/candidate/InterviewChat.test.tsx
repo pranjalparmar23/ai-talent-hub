@@ -16,7 +16,9 @@ import {
   type InterviewSession,
   type VoiceConfig,
 } from '../services/api'
+import * as consentWords from '../voice/consentText'
 import { CHANGED_NOTICE, FAILED_NOTICE, OUTDATED_NOTICE } from '../voice/consentText'
+import { CHECK_SPOKEN, ENGLISH_ONLY } from '../voice/voiceMessages'
 import type { UseSpeechOptions } from '../voice/useSpeech'
 import type { UseVoiceAnswerOptions } from '../voice/useVoiceAnswer'
 import { HANDS_FREE_KEY, READ_ALOUD_KEY } from '../voice/useVoiceSettings'
@@ -2466,5 +2468,173 @@ describe('the name of the screen', () => {
 
     expect(screen.getByRole('status').textContent).toBe('Loading interview…')
     expect(document.title).toBe('Loading interview…')
+  })
+})
+
+// ── Language and spoken words that may be wrong (task 13) ─────────────────────
+
+const checkNote = () => screen.queryByText(CHECK_SPOKEN)
+
+describe('the language, on the screen', () => {
+  it('says beside the microphone that voice is English only', async () => {
+    await open()
+
+    expect(screen.getByText(ENGLISH_ONLY).parentElement).toBe(mic()!.parentElement)
+  })
+
+  it('does not say it while the candidate has not agreed to be recorded: there is no microphone', async () => {
+    await open({ config: NO_CONSENT })
+
+    expect(screen.queryByText(ENGLISH_ONLY)).toBeNull()
+  })
+
+  it('does not say it when voice is off', async () => {
+    await open({ config: 'fails' })
+
+    expect(screen.queryByText(ENGLISH_ONLY)).toBeNull()
+  })
+
+  it('does not say it while a recording is under way', async () => {
+    av.status = 'recording'
+    await open()
+
+    expect(screen.queryByText(ENGLISH_ONLY)).toBeNull()
+  })
+
+  it('is not in the words of the agreement, which keep their version', () => {
+    expect(JSON.stringify(consentWords)).not.toContain(ENGLISH_ONLY)
+  })
+})
+
+describe('the note about spoken words that may be wrong', () => {
+  it('is not shown before anything was spoken', async () => {
+    await open()
+
+    expect(checkNote()).toBeNull()
+  })
+
+  it('is not shown for a typed answer', async () => {
+    await open()
+
+    type('I rolled back the deploy.')
+
+    expect(checkNote()).toBeNull()
+  })
+
+  it('is shown under the answer box once words were spoken into it', async () => {
+    await open()
+
+    act(() => av.options!.onText('I rolled back the deploy.', null))
+
+    const note = checkNote()!
+    expect(note.tagName).toBe('P')
+    expect(box().parentElement!.nextElementSibling).toBe(note)
+  })
+
+  it('is read with the answer box, after how to send', async () => {
+    await open()
+    const before = box().getAttribute('aria-describedby')!
+    expect(before.split(' ')).toHaveLength(1)
+
+    act(() => av.options!.onText('I rolled back the deploy.', null))
+
+    const ids = box().getAttribute('aria-describedby')!.split(' ')
+    expect(ids).toHaveLength(2)
+    expect(ids[0]).toBe(before)
+    expect(document.getElementById(ids[1]!)!.textContent).toBe(CHECK_SPOKEN)
+  })
+
+  it('goes from the description when it goes from the screen', async () => {
+    await open()
+    const before = box().getAttribute('aria-describedby')
+    act(() => av.options!.onText('Some words.', null))
+
+    type('')
+
+    expect(box().getAttribute('aria-describedby')).toBe(before)
+  })
+
+  it('stays while the candidate edits the words', async () => {
+    await open()
+    act(() => av.options!.onText('I rolled back the deploy.', null))
+
+    type('I rolled back the deploy and told the team.')
+
+    expect(checkNote()).not.toBeNull()
+  })
+
+  it('stays when a second recording is added', async () => {
+    await open()
+    act(() => av.options!.onText('One.', null))
+    act(() => av.options!.onText('Two.', null))
+
+    expect(screen.getAllByText(CHECK_SPOKEN)).toHaveLength(1)
+  })
+
+  it('goes when the box is emptied', async () => {
+    await open()
+    act(() => av.options!.onText('Some words.', null))
+
+    type('')
+
+    expect(checkNote()).toBeNull()
+  })
+
+  it('does not come back for the next typed answer after the box was emptied', async () => {
+    await open()
+    act(() => av.options!.onText('Some words.', null))
+    type('')
+
+    type('Something typed.')
+
+    expect(checkNote()).toBeNull()
+  })
+
+  it('goes when the answer is sent', async () => {
+    vi.spyOn(candidateAPI, 'respondToInterview').mockResolvedValue(reply())
+    await open()
+    act(() => av.options!.onText('I rolled back the deploy.', 'clip-1'))
+
+    fireEvent.click(send())
+
+    await screen.findByText(QUESTION_2)
+    expect(checkNote()).toBeNull()
+  })
+
+  it('comes back with the words when the answer could not be sent', async () => {
+    vi.spyOn(candidateAPI, 'respondToInterview').mockRejectedValue(new Error('down'))
+    await open()
+    act(() => av.options!.onText('I rolled back the deploy.', 'clip-1'))
+
+    fireEvent.click(send())
+
+    await waitFor(() => expect(box().value).toBe('I rolled back the deploy.'))
+    expect(checkNote()).not.toBeNull()
+  })
+
+  it('does not appear when a typed answer could not be sent', async () => {
+    vi.spyOn(candidateAPI, 'respondToInterview').mockRejectedValue(new Error('down'))
+    await open()
+    type('I rolled back the deploy.')
+
+    fireEvent.click(send())
+
+    await waitFor(() => expect(box().value).toBe('I rolled back the deploy.'))
+    expect(checkNote()).toBeNull()
+  })
+
+  it('is shown for words that came without a clip name too', async () => {
+    await open()
+
+    act(() => av.options!.onText('Words from a recording.', null))
+
+    expect(checkNote()).not.toBeNull()
+  })
+
+  it('is contrasted like the rest of the text', async () => {
+    await open()
+    act(() => av.options!.onText('Some words.', null))
+
+    expect(checkNote()!.className).toContain('text-[#8996AD]')
   })
 })

@@ -2,6 +2,7 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { VoiceAnswer } from './useVoiceAnswer'
+import { ENGLISH_ONLY } from './voiceMessages'
 import {
   AnswerVoice,
   ConsentPrompt,
@@ -899,5 +900,43 @@ describe('spinners stand still for people who asked for less motion', () => {
 
     expect(c).toContain('animate-pulse')
     expect(c).toContain('motion-reduce:animate-none')
+  })
+})
+
+// ── The language (task 13) ────────────────────────────────────────────────────
+
+describe('AnswerVoice: the language', () => {
+  it('says beside the microphone that voice is English only', () => {
+    render(<AnswerVoice voice={answer()} />)
+
+    const note = screen.getByText(ENGLISH_ONLY)
+
+    expect(note.parentElement).toBe(button('Record your answer').parentElement)
+  })
+
+  it.each(['requesting', 'recording', 'transcribing'] as const)('does not say it while %s', (status) => {
+    render(<AnswerVoice voice={answer({ status })} />)
+
+    expect(screen.queryByText(ENGLISH_ONLY)).toBeNull()
+  })
+
+  it('still says it beside a message, which does not change the language', () => {
+    render(<AnswerVoice voice={answer({ error: 'The microphone is blocked.' })} />)
+
+    expect(screen.getByText(ENGLISH_ONLY)).toBeTruthy()
+  })
+
+  it('is plain text, not an alert or a status, so a screen reader reads it with the page', () => {
+    render(<AnswerVoice voice={answer()} />)
+
+    const note = screen.getByText(ENGLISH_ONLY)
+
+    expect(note.closest('[role="alert"], [role="status"]')).toBeNull()
+  })
+
+  it('does not appear on the button that asks for the agreement, which is not the microphone', () => {
+    render(<ConsentPrompt onOpen={() => {}} />)
+
+    expect(screen.queryByText(ENGLISH_ONLY)).toBeNull()
   })
 })
