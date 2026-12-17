@@ -71,7 +71,7 @@ export default function InterviewFeedback() {
       >
         <Loader2 size={24} className={`${SPIN} text-[#7CFFC4]`} />
         <p className="text-sm">Reviewing your interview…</p>
-        <p className="text-xs text-[#8996AD]/60">This usually takes 5–10 seconds</p>
+        <p className="text-xs text-[#8996AD]">This usually takes 5–10 seconds</p>
       </div>
     )
   }

@@ -558,7 +558,7 @@ export default function InterviewChat() {
                   aria-label="Your answer"
                   aria-describedby={hintId}
                   placeholder="Type your answer…  (Enter to send, Shift+Enter for a new line)"
-                  className="flex-1 resize-none bg-[#0B1220] border border-white/[0.08] focus:border-[#7CFFC4] focus:ring-1 focus:ring-[#7CFFC4] outline-none rounded p-3 text-sm placeholder:text-[#8996AD]/60 transition-colors disabled:opacity-50"
+                  className="flex-1 resize-none bg-[#0B1220] border border-[#66728A] focus:border-[#7CFFC4] focus:ring-1 focus:ring-[#7CFFC4] outline-none rounded p-3 text-sm placeholder:text-[#8996AD] transition-colors disabled:opacity-50"
                 />
                 <p id={hintId} className="sr-only">
                   Press Enter to send. Press Shift and Enter for a new line.

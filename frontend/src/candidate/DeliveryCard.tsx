@@ -89,7 +89,7 @@ export default function DeliveryCard({ delivery }: { delivery: unknown }) {
         </div>
       )}
 
-      <p className="mt-8 text-xs text-[#8996AD]/70">{METHOD_NOTE}</p>
+      <p className="mt-8 text-xs text-[#8996AD]">{METHOD_NOTE}</p>
     </section>
   )
 }
