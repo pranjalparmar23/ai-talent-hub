@@ -6,11 +6,14 @@ import { candidateAPI, MAX_VOICE_CLIPS, type InterviewMessage } from '../service
 import { errorMessage, errorStatus } from '../shared/errors'
 import { Notice, SourceList } from '../shared/Sources'
 import { readOpening, type OpeningMaterial } from '../shared/sourceHelpers'
+import { ConsentDialog } from '../voice/ConsentDialog'
 import { useSpeech } from '../voice/useSpeech'
 import { useVoiceAnswer, type VoiceAnswer } from '../voice/useVoiceAnswer'
 import { useVoiceSettings } from '../voice/useVoiceSettings'
 import {
   AnswerVoice,
+  ConsentPrompt,
+  ConsentStatus,
   HandsFreeSwitch,
   ListenButton,
   ReadAloudSwitch,
@@ -49,7 +52,9 @@ export default function InterviewChat() {
   const textareaRef = useRef<HTMLTextAreaElement>(null)
 
   // Voice (Phase 8, tasks 8 and 9). Typing works the same with or without it: every
-  // control below is hidden until the server says voice is on.
+  // control below is hidden until the server says voice is on. Recording also needs the
+  // candidate's agreement (task 12): until it is given, the microphone is replaced by an
+  // "Answer by voice" button that opens the agreement.
   const voice = useVoiceSettings()
   const speech = useSpeech({ provider: voice.ttsProvider })
   const { speak, stop: stopSpeakingNow } = speech
@@ -62,6 +67,12 @@ export default function InterviewChat() {
     draftRef.current = draft
   })
   const canListen = voice.enabled && speech.supported
+  const { markConsentMissing } = voice
+  // The agreement is on the screen.
+  const [asking, setAsking] = useState(false)
+  // After the candidate agrees, focus goes to the microphone that has just appeared.
+  const micArea = useRef<HTMLDivElement>(null)
+  const focusMic = useRef(false)
   // The server's names for the recordings in the answer box (clip_id from /transcribe),
   // oldest first. They go back with the answer, so the server can attach the delivery
   // numbers (Phase 8, task 10). A ref, because only the send button reads them.
@@ -227,12 +238,33 @@ export default function InterviewChat() {
     textareaRef.current?.focus()
   }, [])
 
+  // The server refused a recording because the agreement is missing (it was withdrawn in
+  // another window, say): ask for it again instead of showing an error.
+  const askForConsent = useCallback(() => {
+    markConsentMissing()
+    setAsking(true)
+  }, [markConsentMissing])
+
+  const closeConsent = useCallback((agreed: boolean) => {
+    if (agreed) focusMic.current = true
+    setAsking(false)
+  }, [])
+
+  // The dialog gives focus back to the button that opened it. That button is gone once the
+  // candidate has agreed, so the microphone that took its place gets it instead.
+  useEffect(() => {
+    if (asking || !voice.canRecord || !focusMic.current) return
+    focusMic.current = false
+    micArea.current?.querySelector('button')?.focus()
+  }, [asking, voice.canRecord])
+
   const answerVoice = useVoiceAnswer({
     sessionId,
     maxSeconds: voice.maxRecordingSeconds,
-    enabled: voice.micAvailable,
+    enabled: voice.canRecord,
     handsFree: voice.handsFree,
     onText: addSpokenText,
+    onConsentRequired: askForConsent,
   })
   const { cancel: cancelAnswerVoice, status: answerVoiceStatus } = answerVoice
   // The interviewer must not be talking while the microphone is open.
@@ -257,6 +289,16 @@ export default function InterviewChat() {
       start: microphone.start,
     }
   })
+
+  /** Take the agreement back: a recording under way is thrown away, then the server is told. */
+  async function handleWithdraw() {
+    if (answerVoiceStatus !== 'idle') cancelAnswerVoice()
+    if (await voice.withdrawConsent()) {
+      toast('Voice answers are off. You can still type your answers.')
+    } else {
+      toast.error("Couldn't turn voice answers off. Please try again.")
+    }
+  }
 
   async function handleSend() {
     const text = draft.trim()
@@ -335,6 +377,15 @@ export default function InterviewChat() {
 
   return (
     <div className="h-screen flex flex-col bg-[#0B1220] text-[#E7ECF3] font-sans">
+      {asking && (
+        <ConsentDialog
+          version={voice.consentVersion}
+          outdated={voice.consentOutdated}
+          busy={voice.consentBusy}
+          onAgree={voice.giveConsent}
+          onClose={closeConsent}
+        />
+      )}
       {/* ── Header ────────────────────────────────────────── */}
       <header className="border-b border-white/[0.06] px-8 py-4 flex items-center justify-between gap-4 shrink-0">
         <button
@@ -425,12 +476,12 @@ export default function InterviewChat() {
             </div>
           ) : (
             <div>
-              {(canListen || voice.micAvailable) && (
+              {(canListen || voice.canRecord) && (
                 <div className="flex items-center gap-4 mb-3">
                   {canListen && <SpeechNotice speech={speech} onPlay={readLatest} />}
                   <div className="ml-auto flex items-center gap-4">
                     {canListen && <ReadAloudSwitch on={voice.readAloud} onChange={changeReadAloud} />}
-                    {voice.micAvailable && (
+                    {voice.canRecord && (
                       <HandsFreeSwitch on={voice.handsFree} onChange={changeHandsFree} />
                     )}
                   </div>
@@ -464,7 +515,21 @@ export default function InterviewChat() {
               </div>
               {voice.micAvailable && (
                 <div className="mt-3">
-                  <AnswerVoice voice={microphone} disabled={sending} />
+                  {voice.canRecord ? (
+                    <>
+                      <div ref={micArea}>
+                        <AnswerVoice voice={microphone} disabled={sending} />
+                      </div>
+                      <div className="mt-2">
+                        <ConsentStatus
+                          onWithdraw={() => void handleWithdraw()}
+                          busy={voice.consentBusy}
+                        />
+                      </div>
+                    </>
+                  ) : (
+                    <ConsentPrompt onOpen={() => setAsking(true)} disabled={sending} />
+                  )}
                 </div>
               )}
             </div>

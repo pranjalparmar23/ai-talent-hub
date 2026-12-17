@@ -4,6 +4,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { VoiceAnswer } from './useVoiceAnswer'
 import {
   AnswerVoice,
+  ConsentPrompt,
+  ConsentStatus,
   HandsFreeSwitch,
   ListenButton,
   ReadAloudSwitch,
@@ -668,5 +670,106 @@ describe('SpeechNotice', () => {
     render(<SpeechNotice speech={{ ...calm, fellBackFrom: 'user_daily' }} onPlay={() => {}} />)
 
     expect(screen.getByRole('status').textContent).not.toContain('user_daily')
+  })
+})
+
+// ── ConsentPrompt and ConsentStatus ───────────────────────────────────────────
+
+describe('ConsentPrompt', () => {
+  it('is a button that says "Answer by voice"', () => {
+    render(<ConsentPrompt onOpen={() => {}} />)
+
+    expect(button('Answer by voice')).toBeTruthy()
+  })
+
+  it('opens the agreement when clicked, once', () => {
+    const onOpen = vi.fn()
+    render(<ConsentPrompt onOpen={onOpen} />)
+
+    fireEvent.click(button('Answer by voice'))
+
+    expect(onOpen).toHaveBeenCalledTimes(1)
+  })
+
+  it('does nothing while an answer is being sent', () => {
+    const onOpen = vi.fn()
+    render(<ConsentPrompt onOpen={onOpen} disabled />)
+
+    expect(button('Answer by voice').disabled).toBe(true)
+    fireEvent.click(button('Answer by voice'))
+
+    expect(onOpen).not.toHaveBeenCalled()
+  })
+
+  it('is enabled by default', () => {
+    render(<ConsentPrompt onOpen={() => {}} />)
+
+    expect(button('Answer by voice').disabled).toBe(false)
+  })
+
+  it('is not a submit button, so it cannot send the form it sits in', () => {
+    render(<ConsentPrompt onOpen={() => {}} />)
+
+    expect(button('Answer by voice').getAttribute('type')).toBe('button')
+  })
+
+  it('does not look like the record button, which is not there yet', () => {
+    render(<ConsentPrompt onOpen={() => {}} />)
+
+    expect(screen.queryByRole('button', { name: 'Record your answer' })).toBeNull()
+  })
+})
+
+describe('ConsentStatus', () => {
+  it('says voice answers are on', () => {
+    render(<ConsentStatus onWithdraw={() => {}} />)
+
+    expect(screen.getByText('Voice answers: on')).toBeTruthy()
+  })
+
+  it('has a button named for what it does, which starts with what is shown', () => {
+    render(<ConsentStatus onWithdraw={() => {}} />)
+
+    const withdraw = button(/Withdraw/)
+    expect(withdraw.textContent).toBe('Withdraw')
+    expect(withdraw.getAttribute('aria-label')).toBe('Withdraw permission to record my voice')
+  })
+
+  it('withdraws when clicked, once', () => {
+    const onWithdraw = vi.fn()
+    render(<ConsentStatus onWithdraw={onWithdraw} />)
+
+    fireEvent.click(button(/Withdraw/))
+
+    expect(onWithdraw).toHaveBeenCalledTimes(1)
+  })
+
+  it('shows that it is working, and ignores clicks, while the server is asked', () => {
+    const onWithdraw = vi.fn()
+    render(<ConsentStatus onWithdraw={onWithdraw} busy />)
+
+    expect(button(/Withdraw/).textContent).toBe('Withdrawing…')
+    expect(button(/Withdraw/).getAttribute('aria-disabled')).toBe('true')
+    fireEvent.click(button(/Withdraw/))
+
+    expect(onWithdraw).not.toHaveBeenCalled()
+  })
+
+  it('keeps the button focusable while it is working, so focus is not lost', () => {
+    render(<ConsentStatus onWithdraw={() => {}} busy />)
+
+    expect(button(/Withdraw/).disabled).toBe(false)
+  })
+
+  it('is not busy by default', () => {
+    render(<ConsentStatus onWithdraw={() => {}} />)
+
+    expect(button(/Withdraw/).getAttribute('aria-disabled')).toBe('false')
+  })
+
+  it('is not a submit button, so it cannot send the form it sits in', () => {
+    render(<ConsentStatus onWithdraw={() => {}} />)
+
+    expect(button(/Withdraw/).getAttribute('type')).toBe('button')
   })
 })

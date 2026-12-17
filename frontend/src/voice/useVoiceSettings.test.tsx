@@ -1230,3 +1230,89 @@ describe('useVoiceSettings: withdrawing', () => {
     expect(localStorage.length).toBe(0)
   })
 })
+
+describe('useVoiceSettings: the server says the agreement is missing', () => {
+  it('takes the agreement away, and with it the microphone and hands-free', async () => {
+    localStorage.setItem(HANDS_FREE_KEY, '1')
+    const { result } = await open(CONFIG)
+    expect(result.current).toMatchObject({ consentGiven: true, canRecord: true, handsFree: true })
+
+    act(() => result.current.markConsentMissing())
+
+    expect(result.current).toMatchObject({
+      consentGiven: false,
+      canRecord: false,
+      handsFree: false,
+      micAvailable: true,
+    })
+  })
+
+  it('keeps the wording, so the candidate can agree again', async () => {
+    const { result } = await open(CONFIG)
+    act(() => result.current.markConsentMissing())
+    const agree = vi.spyOn(candidateAPI, 'giveVoiceConsent').mockResolvedValue(ok(AGREED))
+
+    await act(async () => {
+      await result.current.giveConsent()
+    })
+
+    expect(agree).toHaveBeenCalledWith(VERSION)
+    expect(result.current.canRecord).toBe(true)
+  })
+
+  it('makes no call and stores nothing', async () => {
+    const { result, spy } = await open(CONFIG)
+    const give = vi.spyOn(candidateAPI, 'giveVoiceConsent')
+    const withdraw = vi.spyOn(candidateAPI, 'withdrawVoiceConsent')
+
+    act(() => result.current.markConsentMissing())
+
+    expect(spy).toHaveBeenCalledTimes(1)
+    expect(give).not.toHaveBeenCalled()
+    expect(withdraw).not.toHaveBeenCalled()
+    expect(localStorage.length).toBe(0)
+  })
+
+  it('leaves the other settings alone, and reading aloud on', async () => {
+    localStorage.setItem(READ_ALOUD_KEY, '1')
+    const { result } = await open({ ...CONFIG, tts_provider: 'orpheus', max_recording_seconds: 45 })
+
+    act(() => result.current.markConsentMissing())
+
+    expect(result.current).toMatchObject({
+      status: 'ready',
+      enabled: true,
+      readAloud: true,
+      ttsProvider: 'orpheus',
+      maxRecordingSeconds: 45,
+    })
+  })
+
+  it('changes nothing, and does not redraw the screen, when the agreement was not given anyway', async () => {
+    const { result } = await open(NO_CONSENT)
+    const before = result.current
+
+    act(() => result.current.markConsentMissing())
+
+    expect(result.current).toBe(before)
+  })
+
+  it('does nothing before the settings have arrived', () => {
+    ask(() => new Promise(() => {}))
+    const { result } = renderHook(() => useVoiceSettings())
+
+    expect(() => act(() => result.current.markConsentMissing())).not.toThrow()
+    expect(result.current.status).toBe('loading')
+  })
+
+  it('gives the same function on every render and after the state changes', async () => {
+    const { result, rerender } = await open(CONFIG)
+    const first = result.current.markConsentMissing
+
+    rerender()
+    expect(result.current.markConsentMissing).toBe(first)
+
+    act(() => result.current.markConsentMissing())
+    expect(result.current.markConsentMissing).toBe(first)
+  })
+})

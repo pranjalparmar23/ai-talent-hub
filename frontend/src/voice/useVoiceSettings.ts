@@ -11,6 +11,7 @@
  *   voice.handsFree / voice.setHandsFree(true)
  *   voice.canRecord      // the mic may record (available, and the candidate agreed)
  *   voice.consentGiven / voice.giveConsent() / voice.withdrawConsent()
+ *   voice.markConsentMissing()   // the server said consent_required
  *
  * The server's settings (GET /candidate/voice/config) are asked once when the screen
  * opens. If the answer does not come, or is not what we expect, voice stays hidden and
@@ -89,6 +90,12 @@ export interface VoiceSettings {
   giveConsent: () => Promise<ConsentOutcome>
   /** Withdraw. True when the server took the agreement back. Never throws. */
   withdrawConsent: () => Promise<boolean>
+  /**
+   * The server just refused a recording because the agreement is missing (consent_required):
+   * it is no longer given, whatever the settings said when the screen opened. Changes the
+   * state only, with no call; the candidate can agree again.
+   */
+  markConsentMissing: () => void
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -267,6 +274,20 @@ export function useVoiceSettings(): VoiceSettings {
     return promise
   }, [setConsent])
 
+  const markConsentMissing = useCallback(() => {
+    setLoaded((now) =>
+      now.config && now.config.consent.given
+        ? {
+            ...now,
+            config: {
+              ...now.config,
+              consent: { ...now.config.consent, given: false, accepted_at: null },
+            },
+          }
+        : now,
+    )
+  }, [])
+
   const config = loaded.config
   const enabled = config?.enabled === true
   const maxRecordingSeconds = config?.max_recording_seconds ?? 0
@@ -291,5 +312,6 @@ export function useVoiceSettings(): VoiceSettings {
     canRecord,
     giveConsent,
     withdrawConsent,
+    markConsentMissing,
   }
 }

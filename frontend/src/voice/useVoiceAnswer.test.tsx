@@ -618,6 +618,108 @@ describe('when the text cannot be had', () => {
 
 // ── Giving up ─────────────────────────────────────────────────────────────────
 
+describe('when the server wants the agreement to be recorded', () => {
+  const REFUSED = {
+    code: 'consent_required',
+    message: 'Please agree to voice recording before you record an answer.',
+  }
+
+  it('tells the screen, and shows no message of its own', async () => {
+    const onConsentRequired = vi.fn()
+    const { result, onText } = setup({ onConsentRequired })
+    await deliver()
+
+    await calls[0]!.fail(failure(403, REFUSED))
+
+    expect(onConsentRequired).toHaveBeenCalledTimes(1)
+    expect(result.current.error).toBeNull()
+    expect(result.current.status).toBe('idle')
+    expect(onText).not.toHaveBeenCalled()
+  })
+
+  it('is not still waiting for the request when it tells the screen, so a new recording can start', async () => {
+    const { result } = setup({ onConsentRequired: () => void result.current.start() })
+    await deliver()
+
+    await calls[0]!.fail(failure(403, REFUSED))
+
+    expect(rec.start).toHaveBeenCalledTimes(1)
+  })
+
+  it('shows the server sentence when the screen has no one to tell', async () => {
+    const { result } = setup()
+    await deliver()
+
+    await calls[0]!.fail(failure(403, REFUSED))
+
+    expect(result.current.error).toBe(REFUSED.message)
+  })
+
+  it.each([
+    ['no speech', 422, { code: 'no_speech', message: 'We could not hear anything.' }],
+    ['a busy service', 429, { code: 'rate_limited', message: 'Voice is busy.' }],
+    ['a finished interview', 409, { code: 'interview_complete', message: 'Already finished.' }],
+    ['another refusal', 403, { code: 'forbidden', message: 'Not yours.' }],
+  ])('does not tell the screen about %s', async (_name, status, detail) => {
+    const onConsentRequired = vi.fn()
+    const { result } = setup({ onConsentRequired })
+    await deliver()
+
+    await calls[0]!.fail(failure(status, detail))
+
+    expect(onConsentRequired).not.toHaveBeenCalled()
+    expect(result.current.error).toBe(detail.message)
+  })
+
+  it('does not tell the screen when the candidate cancelled first', async () => {
+    const onConsentRequired = vi.fn()
+    const { result } = setup({ onConsentRequired })
+    await deliver()
+
+    act(() => result.current.cancel())
+    await calls[0]!.fail(failure(403, REFUSED))
+
+    expect(onConsentRequired).not.toHaveBeenCalled()
+    expect(result.current.error).toBeNull()
+  })
+
+  it('does not tell the screen when a transcript comes back', async () => {
+    const onConsentRequired = vi.fn()
+    const { onText } = setup({ onConsentRequired })
+    await deliver()
+
+    await calls[0]!.ok()
+
+    expect(onText).toHaveBeenCalledTimes(1)
+    expect(onConsentRequired).not.toHaveBeenCalled()
+  })
+
+  it('uses the latest function the screen gave', async () => {
+    const first = vi.fn()
+    const second = vi.fn()
+    const { rerender } = setup({ onConsentRequired: first })
+    await deliver()
+
+    rerender({ sessionId: SESSION, maxSeconds: 120, onText: vi.fn(), onConsentRequired: second })
+    await calls[0]!.fail(failure(403, REFUSED))
+
+    expect(first).not.toHaveBeenCalled()
+    expect(second).toHaveBeenCalledTimes(1)
+  })
+
+  it('lets the candidate record again afterwards', async () => {
+    const { result } = setup({ onConsentRequired: vi.fn() })
+    await deliver()
+    await calls[0]!.fail(failure(403, REFUSED))
+
+    await act(async () => {
+      await result.current.start()
+    })
+
+    expect(rec.start).toHaveBeenCalledTimes(1)
+  })
+})
+
 describe('cancel', () => {
   it('throws the recording away', () => {
     const { result } = setup()
