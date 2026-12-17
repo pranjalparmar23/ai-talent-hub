@@ -113,9 +113,9 @@ they expire. Token revocation and secret handling are planned for the security p
 { "detail": "Resume not found" }
 ```
 
-The voice endpoint `…/transcribe` is the one exception: its errors have an object as `detail`
-(`{"code", "message", "retry_after"?}`), described with that endpoint. A missing token on it is
-still the standard `401` with a plain-string `detail`.
+The voice endpoints (`…/transcribe`, `…/speak` and `…/voice/consent`) are the exception: their
+errors have an object as `detail` (`{"code", "message", "retry_after"?}`), described with each
+endpoint. A missing token on them is still the standard `401` with a plain-string `detail`.
 
 Request validation failures return `422` with `detail` as a list of field errors:
 
@@ -130,9 +130,9 @@ Request validation failures return `422` with `detail` as a list of field errors
 | 200 / 201 | Success / created |
 | 400 | Bad input (empty file, wrong file type on candidate upload, empty text, nothing to score yet, a message that is not a question to read aloud) |
 | 401 | Missing or invalid token, or bad login |
-| 403 | Wrong role |
+| 403 | Wrong role, or the candidate has not agreed to voice recording (`…/transcribe`, `consent_required`) |
 | 404 | Not found, **or not yours** (see below) |
-| 409 | Conflict (email already registered, interview already complete) |
+| 409 | Conflict (email already registered, interview already complete, or the voice consent text changed after the app showed it) |
 | 413 | Upload too large, a voice recording too large or too long, or a question too long to read aloud |
 | 415 | Unsupported file type (recruiter JD upload), or an unsupported voice recording format |
 | 422 | Validation error, a file with too little readable text, or a recording with no speech in it |
@@ -487,6 +487,7 @@ candidate to typing.
 | Code | `detail.code` | When |
 |---|---|---|
 | 400 | `audio_rejected` | Empty body, or audio that could not be read |
+| 403 | `consent_required` | The candidate has not agreed to record their voice for the text in force now (see `…/voice/consent`). Nothing is read, sent or counted |
 | 404 | `not_found` | Unknown or invalid id, **or not your interview** |
 | 409 | `interview_complete` | The interview is already complete |
 | 413 | `audio_rejected` | Body larger than `VOICE_MAX_AUDIO_BYTES` (checked from `Content-Length` before reading, or while it streams in) |
@@ -503,8 +504,10 @@ candidate to typing.
 
 Notes:
 
-- Ownership and "still open" are checked before the audio is read, so another user's interview
-  and a finished one use no quota.
+- Ownership, "still open" and the candidate's consent are checked before the audio is read, in
+  that order, so another user's interview, a finished one and a candidate who has not agreed use
+  no quota and send nothing to Groq. If the consent cannot be read (a database error), the call
+  fails with a server error and is not allowed through unchecked.
 - Refused calls (400, 404, 409, 413 and the limit errors) never reach Groq. A call that fails
   at Groq for any reason other than "no speech" does not use the user's allowance.
 - Delivery numbers (Phase 8, task 10): the server measures pace, filler words and long pauses
@@ -633,9 +636,9 @@ Errors: `400 Answer at least one question before requesting feedback.`,
 #### `GET /api/candidate/voice/config`
 
 The voice settings that the app must follow, read once when the interview screen opens
-(Phase 8). Needs sign-in. It holds no key, no limit number and nothing about the user, so
-every signed-in user gets the same answer; it uses no Redis and no Groq, so it works even when
-the voice allowance is used up.
+(Phase 8). Needs sign-in. It holds no key and no limit number. Everything in it is the same for
+every signed-in user except `consent`, which is the caller's own agreement to voice recording.
+It uses no Redis and no Groq, so it works even when the voice allowance is used up.
 
 Response `200` (`VoiceConfigResponse`):
 
@@ -644,6 +647,16 @@ Response `200` (`VoiceConfigResponse`):
 | `enabled` | boolean | `false` when the server has `VOICE_ENABLED=false`: the app hides the voice controls, and typing still works |
 | `tts_provider` | `"browser"` or `"orpheus"` | Who reads the interviewer's questions: `browser` is the browser's own voice (the app does not call `…/speak`), `orpheus` is the clip from `…/speak`. An unknown `VOICE_TTS_PROVIDER` is reported as `browser` |
 | `max_recording_seconds` | integer | The longest recording `…/transcribe` accepts (`VOICE_MAX_RECORDING_SECONDS`, 120 by default). `0` means that speech to text is switched off, so the app should not offer the microphone |
+| `consent` | object | Where this candidate's agreement to record their voice stands (below). Without it `…/transcribe` answers `403 consent_required`, so the app asks before it shows the microphone. Older clients can ignore the field |
+
+`consent` (`VoiceConsentStatus`, also the body of the two consent calls below):
+
+| Field | Type | Notes |
+|---|---|---|
+| `given` | boolean | `true` only for an agreement to the text in force now |
+| `version` | string | The version of the consent text in force now (`VOICE_CONSENT_VERSION`). `POST …/voice/consent` must send the version the candidate was shown |
+| `accepted_at` | string or null | When it was given (UTC, ISO 8601, ending in `Z`). `null` when not given |
+| `outdated` | boolean | `true` when the candidate agreed to an older text, so the app asks again and can say that the text has changed |
 
 Errors: `401` without a valid token. Other methods answer `405`.
 
@@ -651,8 +664,41 @@ Example (replace `$TOKEN`):
 
 ```
 curl -s http://localhost:8000/api/candidate/voice/config -H "Authorization: Bearer $TOKEN"
-# {"enabled":true,"tts_provider":"browser","max_recording_seconds":120}
+# {"enabled":true,"tts_provider":"browser","max_recording_seconds":120,
+#  "consent":{"given":false,"version":"2026-12-v1","accepted_at":null,"outdated":false}}
 ```
+
+#### `POST /api/candidate/voice/consent`
+
+Agree to record your voice for spoken answers (Phase 8, task 12). What the candidate agrees to:
+the recording goes to our server and from there to Groq, which turns it into text; the
+recording is not stored; the text becomes the answer like a typed one; the delivery numbers
+(pace, filler words, pauses) are kept with the interview as numbers only.
+
+Body (JSON): `{ "version": "<the version the app showed>" }`: 1 to 64 characters; take it from
+`consent.version` of `GET …/voice/config`.
+
+Response `200` (`VoiceConsentStatus`, above). Agreeing again for the same version keeps the first
+`accepted_at`.
+
+Errors (the voice error body `{"code", "message"}`):
+
+| Code | `detail.code` | When |
+|---|---|---|
+| 404 | `not_found` | The signed-in user no longer exists |
+| 409 | `consent_version_changed` | The version is not the one in force: the text changed after the app showed it. Nothing is saved; the app reads the config again and shows the new text |
+| 422 | (standard) | `version` is missing, empty, longer than 64 characters or not text |
+
+#### `DELETE /api/candidate/voice/consent`
+
+Withdraw the agreement. New recordings are refused at once (`403 consent_required`). Answers and
+delivery numbers that were already saved stay with their interview, as typed answers do. Safe
+to repeat: withdrawing when nothing was agreed is also `200`.
+
+Response `200` (`VoiceConsentStatus`, with `given: false`). Errors: `404 not_found`.
+
+Reading questions aloud (`…/speak`) and typing answers need no consent: nothing of the
+candidate's voice is involved.
 
 ---
 
@@ -834,6 +880,8 @@ See `docs/architecture/mcp.md` for the gateway design.
 | POST | `/api/candidate/interview/{session_id}/transcribe` | Logged in | [6](#6-candidate-endpoints) |
 | POST | `/api/candidate/interview/{session_id}/speak` | Logged in | [6](#6-candidate-endpoints) |
 | GET | `/api/candidate/voice/config` | Logged in | [6](#6-candidate-endpoints) |
+| POST | `/api/candidate/voice/consent` | Logged in | [6](#6-candidate-endpoints) |
+| DELETE | `/api/candidate/voice/consent` | Logged in | [6](#6-candidate-endpoints) |
 | GET | `/api/candidate/interview/{session_id}/feedback` | Logged in | [6](#6-candidate-endpoints) |
 | POST | `/api/recruiter/jd/upload` | `recruiter` | [7](#7-recruiter-endpoints) |
 | GET | `/api/recruiter/jds` | `recruiter` | [7](#7-recruiter-endpoints) |
@@ -845,7 +893,7 @@ See `docs/architecture/mcp.md` for the gateway design.
 | DELETE | `/api/admin/users/{user_id}` | `admin` (stub) | [8](#8-admin-endpoints-stubs) |
 | GET | `/api/health/mcp` | Public | [9](#9-health-endpoints) |
 
-Total: 30 endpoints (3 of them admin stubs).
+Total: 32 endpoints (3 of them admin stubs).
 
 ---
 
@@ -855,6 +903,7 @@ Newest first. Add one line per API change.
 
 | Date | Phase | Change |
 |---|---|---|
+| 2026-12-17 | 8 | Voice consent (task 12). New `POST` and `DELETE /api/candidate/voice/consent` (agree to, or withdraw, voice recording; total now 32). `GET …/voice/config` returns a new `consent` object. `POST …/transcribe` answers a new `403 consent_required` until the candidate has agreed, before reading or sending anything. The 403 and 409 rows of the status table and the voice error format now cover the consent calls. Older clients keep working, except that `…/transcribe` is refused until the candidate has agreed. |
 | 2026-12-15 | 8 | `POST /api/candidate/interview/{session_id}/respond` accepts an optional `voice_clips` list (up to 10 `clip_id`s from `…/transcribe`), and `GET /api/candidate/interview/{session_id}/feedback` returns a new `delivery` object (pace, filler words, long pauses of the spoken answers; `null` when nothing was spoken). Both are backwards compatible: a body without `voice_clips` works as before, and older clients can ignore `delivery`. New 422 case on `…/respond` for a bad `voice_clips`. |
 | 2026-12-15 | 8 | `POST /api/candidate/interview/{session_id}/transcribe` now also returns `clip_id` (string or null), a name for the delivery numbers (pace, filler words, long pauses) the server kept for the recording. Backwards compatible: the other fields are unchanged and older clients can ignore it. |
 | 2026-11-30 | 8 | Added `GET /api/candidate/voice/config` (whether voice is on, which voice reads questions, the longest recording; total now 30). Needs sign-in, holds nothing secret, uses no Redis or Groq. |

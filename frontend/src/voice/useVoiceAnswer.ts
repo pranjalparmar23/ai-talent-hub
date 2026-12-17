@@ -30,6 +30,9 @@
  *   `enabled` is false.
  * - `cancel()` throws the recording away, or gives up waiting for the text: whatever
  *   arrives later is ignored. Leaving the screen, or changing `sessionId`, does the same.
+ * - The server refuses a recording from a candidate who has not agreed to being recorded
+ *   (403 consent_required). When `onConsentRequired` is given it is called, and `error` is
+ *   left empty: the screen asks for the agreement instead of showing a message.
  * - The audio exists only for the one request. It is not kept, stored or logged.
  *
  * See docs/architecture/voice.md ("Voice controls").
@@ -61,6 +64,12 @@ export interface UseVoiceAnswerOptions {
    * (null when there is none). The latest function is used.
    */
   onText: (text: string, clipId: string | null) => void
+  /**
+   * Called when the server refuses the recording because the candidate has not agreed to
+   * being recorded (consent_required), for example after withdrawing in another window.
+   * The latest function is used. Without it the server's sentence is shown as `error`.
+   */
+  onConsentRequired?: () => void
 }
 
 export interface VoiceAnswer {
@@ -108,9 +117,21 @@ export function useVoiceAnswer(options: UseVoiceAnswerOptions): VoiceAnswer {
   const [remaining, setRemaining] = useState<TranscribeResponse['remaining']>(null)
 
   // The latest values, read by callbacks that outlive a render.
-  const latest = useRef({ sessionId, enabled, handsFree, onText: options.onText })
+  const latest = useRef({
+    sessionId,
+    enabled,
+    handsFree,
+    onText: options.onText,
+    onConsentRequired: options.onConsentRequired,
+  })
   useEffect(() => {
-    latest.current = { sessionId, enabled, handsFree, onText: options.onText }
+    latest.current = {
+      sessionId,
+      enabled,
+      handsFree,
+      onText: options.onText,
+      onConsentRequired: options.onConsentRequired,
+    }
   })
 
   const runRef = useRef<Run | null>(null)
@@ -140,6 +161,7 @@ export function useVoiceAnswer(options: UseVoiceAnswerOptions): VoiceAnswer {
 
       let heard = ''
       let clipId: string | null = null
+      let consentMissing = false
       try {
         const { data } = await candidateAPI.transcribeAnswer(id, recording, run.controller.signal)
         if (run.cancelled) return
@@ -157,7 +179,12 @@ export function useVoiceAnswer(options: UseVoiceAnswerOptions): VoiceAnswer {
       } catch (err) {
         const error = await voiceError(err)
         if (run.cancelled) return
-        setFailure(transcribeMessage(error))
+        // The screen asks for the agreement itself: no message of ours on top of that.
+        if (error.code === 'consent_required' && latest.current.onConsentRequired) {
+          consentMissing = true
+        } else {
+          setFailure(transcribeMessage(error))
+        }
       } finally {
         if (!run.cancelled) {
           runRef.current = null
@@ -167,6 +194,7 @@ export function useVoiceAnswer(options: UseVoiceAnswerOptions): VoiceAnswer {
       // Outside the try, so a fault in the screen's own handler is not reported as a
       // voice error. `heard` is only set by a run that was not cancelled.
       if (heard !== '') latest.current.onText(heard, clipId)
+      if (consentMissing) latest.current.onConsentRequired?.()
     },
     [abandon],
   )

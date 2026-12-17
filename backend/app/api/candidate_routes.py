@@ -36,6 +36,8 @@ from app.database.schemas import (
     SpeakRequest,
     TranscribeResponse,
     VoiceConfigResponse,
+    VoiceConsentRequest,
+    VoiceConsentStatus,
     VoiceErrorResponse,
 )
 from app.graphs.candidate_graph import CandidateGraph
@@ -43,6 +45,7 @@ from app.middleware.auth import get_current_user
 from app.services.jd_service import JDService
 from app.services.resume_service import ResumeService
 from app.services.interview_service import InterviewService
+from app.services.voice_consent import VoiceConsentService
 from app.services.voice_service import VoiceService
 
 router = APIRouter()
@@ -254,6 +257,10 @@ _AUDIO_TYPES = (
 
 _TRANSCRIBE_ERRORS = {
     400: {"model": VoiceErrorResponse, "description": "No audio, or unreadable audio"},
+    403: {
+        "model": VoiceErrorResponse,
+        "description": "The candidate has not agreed to voice recording (consent_required)",
+    },
     404: {"model": VoiceErrorResponse, "description": "Not your interview"},
     409: {"model": VoiceErrorResponse, "description": "Interview already complete"},
     413: {"model": VoiceErrorResponse, "description": "Recording too large or long"},
@@ -328,9 +335,13 @@ async def transcribe_interview_answer(
     current_user: dict = Depends(get_current_user),
     interview_service: InterviewService = Depends(InterviewService),
     voice_service: VoiceService = Depends(VoiceService),
+    consent_service: VoiceConsentService = Depends(VoiceConsentService),
 ):
     """Turn one spoken answer into text. The text is not saved or sent to the
-    interviewer: the candidate edits it and sends it through /respond."""
+    interviewer: the candidate edits it and sends it through /respond.
+
+    The candidate must have agreed to voice recording (POST /voice/consent) for the
+    text now in force; without it nothing is read, sent or counted."""
     # Ownership and "still open" come first, so nobody else's session, and no
     # finished one, makes us read or send audio.
     try:
@@ -348,6 +359,15 @@ async def transcribe_interview_answer(
             status.HTTP_409_CONFLICT,
             "interview_complete",
             "This interview is already complete — view your feedback.",
+        )
+
+    # The agreement is checked here, by the server, whatever the app showed. It comes
+    # before the body is read, so a refused call costs nothing and sends nothing to Groq.
+    if not await consent_service.has_consent(current_user["id"]):
+        raise _voice_error(
+            status.HTTP_403_FORBIDDEN,
+            "consent_required",
+            "Please agree to voice recording before you record an answer.",
         )
 
     audio = await _read_audio(request, voice_service.speech.max_audio_bytes)
@@ -485,12 +505,75 @@ async def speak_interview_question(
 async def get_voice_config(
     current_user: dict = Depends(get_current_user),
     voice_service: VoiceService = Depends(VoiceService),
+    consent_service: VoiceConsentService = Depends(VoiceConsentService),
 ):
     """The voice settings the app must follow: whether voice is on, which voice reads
-    the questions, and the longest recording. Needs sign-in; holds nothing secret."""
+    the questions, the longest recording, and whether this candidate has agreed to
+    voice recording. Needs sign-in; holds nothing secret."""
     limits = voice_service.quota.limits
+    consent = await consent_service.status(current_user["id"])
     return VoiceConfigResponse(
         enabled=limits.enabled,
         tts_provider=voice_service.tts_provider,
         max_recording_seconds=limits.max_recording_seconds,
+        consent=VoiceConsentStatus(**consent.to_dict()),
     )
+
+
+_CONSENT_ERRORS = {
+    404: {"model": VoiceErrorResponse, "description": "No such user"},
+    409: {
+        "model": VoiceErrorResponse,
+        "description": "The consent text changed after the app showed it "
+        "(consent_version_changed)",
+    },
+}
+
+
+def _consent_error(exc: HTTPException) -> HTTPException:
+    """The consent service raises plain HTTP errors; give them the voice error body."""
+    if exc.status_code == status.HTTP_409_CONFLICT:
+        return _voice_error(
+            status.HTTP_409_CONFLICT, "consent_version_changed", str(exc.detail)
+        )
+    if exc.status_code == status.HTTP_404_NOT_FOUND:
+        return _voice_error(status.HTTP_404_NOT_FOUND, "not_found", "User not found.")
+    return exc
+
+
+@router.post(
+    "/voice/consent",
+    response_model=VoiceConsentStatus,
+    responses=_CONSENT_ERRORS,
+)
+async def give_voice_consent(
+    body: VoiceConsentRequest,
+    current_user: dict = Depends(get_current_user),
+    consent_service: VoiceConsentService = Depends(VoiceConsentService),
+):
+    """Agree to record your voice for spoken answers. Send the version of the text you
+    were shown (`consent.version` of GET /voice/config); if the text has changed since,
+    this answers 409 and nothing is saved. Agreeing again keeps the first time."""
+    try:
+        agreed = await consent_service.give(current_user["id"], body.version)
+    except HTTPException as exc:
+        raise _consent_error(exc) from exc
+    return VoiceConsentStatus(**agreed.to_dict())
+
+
+@router.delete(
+    "/voice/consent",
+    response_model=VoiceConsentStatus,
+    responses={404: _CONSENT_ERRORS[404]},
+)
+async def withdraw_voice_consent(
+    current_user: dict = Depends(get_current_user),
+    consent_service: VoiceConsentService = Depends(VoiceConsentService),
+):
+    """Withdraw the agreement. Recordings stop at once; answers and numbers that were
+    already saved stay with their interview, as typed answers do. Safe to repeat."""
+    try:
+        withdrawn = await consent_service.withdraw(current_user["id"])
+    except HTTPException as exc:
+        raise _consent_error(exc) from exc
+    return VoiceConsentStatus(**withdrawn.to_dict())

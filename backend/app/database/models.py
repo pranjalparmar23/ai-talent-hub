@@ -13,6 +13,11 @@ class User(Base):
     hashed_password = Column(String, nullable=False)
     role = Column(String, nullable=False, default="candidate")
     created_at = Column(DateTime, server_default=func.now(), nullable=False)
+    # Agreement to record the voice for spoken answers (Phase 8, task 12): when it was
+    # given (UTC) and the version of the text that was agreed to. Both NULL means never
+    # agreed, or withdrawn. See app/services/voice_consent.py.
+    voice_consent_at = Column(DateTime, nullable=True)
+    voice_consent_version = Column(String, nullable=True)
 
     resumes = relationship(
         "Resume", back_populates="user", cascade="all, delete-orphan"

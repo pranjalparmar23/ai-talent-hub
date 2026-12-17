@@ -1,6 +1,11 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import type { AxiosResponse } from 'axios'
+import {
+  AxiosError,
+  AxiosHeaders,
+  type AxiosResponse,
+  type InternalAxiosRequestConfig,
+} from 'axios'
 import toast from 'react-hot-toast'
 import { Link, MemoryRouter, Route, Routes } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -11,6 +16,7 @@ import {
   type InterviewSession,
   type VoiceConfig,
 } from '../services/api'
+import { CHANGED_NOTICE, FAILED_NOTICE, OUTDATED_NOTICE } from '../voice/consentText'
 import type { UseSpeechOptions } from '../voice/useSpeech'
 import type { UseVoiceAnswerOptions } from '../voice/useVoiceAnswer'
 import { HANDS_FREE_KEY, READ_ALOUD_KEY } from '../voice/useVoiceSettings'
@@ -95,7 +101,14 @@ const SESSION = 's1'
 const QUESTION_1 = 'Tell me about a time you fixed an outage.'
 const QUESTION_2 = 'How did you find the cause?'
 
-const ON: VoiceConfig = { enabled: true, tts_provider: 'browser', max_recording_seconds: 90 }
+// A candidate who has agreed to be recorded (task 12), so the voice tests below see the
+// microphone as usable. The screen's behaviour without the agreement is tested separately.
+const ON: VoiceConfig = {
+  enabled: true,
+  tts_provider: 'browser',
+  max_recording_seconds: 90,
+  consent: { given: true, version: '2026-12-v1', accepted_at: '2026-12-17T09:30:15Z', outdated: false },
+}
 
 const interviewer = (content: string): InterviewMessage => ({ role: 'interviewer', content })
 const candidate = (content: string): InterviewMessage => ({ role: 'candidate', content })
@@ -1466,5 +1479,535 @@ describe('sending an answer clears the last voice message', () => {
 
     expect(av.clearError).toHaveBeenCalledTimes(1)
     await act(async () => accept(reply()))
+  })
+})
+
+// ── Voice needs the candidate's agreement to be recorded (Phase 8, task 12) ───
+
+const VERSION = '2026-12-v1'
+const AGREED = ON.consent
+const NOT_AGREED = { given: false, version: VERSION, accepted_at: null, outdated: false }
+const NO_CONSENT: VoiceConfig = { ...ON, consent: NOT_AGREED }
+
+const promptButton = () => screen.queryByRole('button', { name: 'Answer by voice' }) as HTMLButtonElement | null
+const dialog = () => screen.queryByRole('dialog')
+const agreeButton = () => screen.getByRole('button', { name: 'Agree and continue' })
+const notNowButton = () => screen.getByRole('button', { name: 'Not now' })
+const withdrawButton = () => screen.queryByRole('button', { name: /Withdraw permission/ }) as HTMLButtonElement | null
+
+function refused(status: number, code: string) {
+  const config = { headers: new AxiosHeaders() } as InternalAxiosRequestConfig
+  return new AxiosError('Request failed', 'ERR_BAD_REQUEST', config, null, {
+    status,
+    statusText: '',
+    data: { detail: { code, message: 'No.' } },
+    headers: {},
+    config,
+  })
+}
+
+const give = () => vi.spyOn(candidateAPI, 'giveVoiceConsent').mockResolvedValue(ok(AGREED))
+const withdraw = () =>
+  vi.spyOn(candidateAPI, 'withdrawVoiceConsent').mockResolvedValue(ok(NOT_AGREED))
+
+async function agree() {
+  fireEvent.click(promptButton()!)
+  await act(async () => {
+    fireEvent.click(agreeButton())
+  })
+}
+
+describe('voice before the candidate has agreed to be recorded', () => {
+  it('shows "Answer by voice" where the microphone would be', async () => {
+    await open({ config: NO_CONSENT })
+
+    expect(promptButton()).not.toBeNull()
+    expect(mic()).toBeNull()
+    expect(screen.queryByText('Voice answers: on')).toBeNull()
+    expect(withdrawButton()).toBeNull()
+  })
+
+  it('does not show the agreement until the candidate asks for it', async () => {
+    await open({ config: NO_CONSENT })
+
+    expect(dialog()).toBeNull()
+  })
+
+  it('does not let the microphone record, and switches hands-free off, even if it was chosen', async () => {
+    await open({ config: NO_CONSENT, handsFree: true })
+
+    expect(av.options?.enabled).toBe(false)
+    expect(av.options?.handsFree).toBe(false)
+  })
+
+  it('hides the hands-free switch, because it could do nothing', async () => {
+    await open({ config: NO_CONSENT, handsFree: true })
+
+    expect(handsFreeSwitch()).toBeNull()
+  })
+
+  it('never opens the microphone after a question, even if hands-free was chosen before', async () => {
+    await open({ config: NO_CONSENT, handsFree: true, remembered: true })
+
+    await pause(LONG_ENOUGH)
+
+    expect(sp.speak).toHaveBeenCalledTimes(1)
+    expect(av.start).not.toHaveBeenCalled()
+  })
+
+  it('leaves no empty row of switches above the answer box when there is nothing to switch', async () => {
+    sp.supported = false
+    await open({ config: NO_CONSENT, handsFree: true })
+
+    expect(promptButton()).not.toBeNull()
+    expect(box().parentElement?.previousElementSibling).toBeNull()
+  })
+
+  it('still reads questions aloud and shows Listen, which need no agreement', async () => {
+    await open({ config: NO_CONSENT })
+
+    expect(switchControl()).not.toBeNull()
+    expect(listenButtons().length).toBeGreaterThan(0)
+  })
+
+  it('still lets the candidate type and send an answer', async () => {
+    const respond = vi.spyOn(candidateAPI, 'respondToInterview').mockResolvedValue(reply())
+    await open({ config: NO_CONSENT })
+
+    type('I rolled back the deploy.')
+    fireEvent.click(send())
+
+    expect(await screen.findByText(QUESTION_2)).toBeTruthy()
+    expect(respond).toHaveBeenCalledWith(SESSION, 'I rolled back the deploy.', [])
+    expect(dialog()).toBeNull()
+  })
+
+  it('shows no prompt when the server switched voice off', async () => {
+    await open({ config: { ...NO_CONSENT, enabled: false } })
+
+    expect(promptButton()).toBeNull()
+  })
+
+  it('shows no prompt when speech to text is off (0 s)', async () => {
+    await open({ config: { ...NO_CONSENT, max_recording_seconds: 0 } })
+
+    expect(promptButton()).toBeNull()
+  })
+
+  it('shows no prompt when the settings cannot be loaded', async () => {
+    await open({ config: 'fails' })
+
+    expect(promptButton()).toBeNull()
+  })
+
+  it('does not let the candidate open the agreement while an answer is being sent', async () => {
+    let finish: (value: AxiosResponse<InterviewRespondResponse>) => void = () => {}
+    vi.spyOn(candidateAPI, 'respondToInterview').mockImplementation(
+      () => new Promise((resolve) => (finish = resolve)),
+    )
+    await open({ config: NO_CONSENT })
+
+    type('An answer')
+    fireEvent.click(send())
+
+    await waitFor(() => expect(promptButton()?.disabled).toBe(true))
+    await act(async () => finish(reply()))
+  })
+
+  describe('the agreement', () => {
+    it('opens when the candidate clicks "Answer by voice"', async () => {
+      await open({ config: NO_CONSENT })
+
+      fireEvent.click(promptButton()!)
+
+      expect(screen.getByRole('dialog', { name: 'Answer by voice' })).toBeTruthy()
+      expect(screen.getByText(`Wording version ${VERSION}`)).toBeTruthy()
+    })
+
+    it('says so when it is for older wording', async () => {
+      await open({ config: { ...NO_CONSENT, consent: { ...NOT_AGREED, outdated: true } } })
+
+      fireEvent.click(promptButton()!)
+
+      expect(screen.getByText(OUTDATED_NOTICE)).toBeTruthy()
+    })
+
+    it('"Not now" closes it, records nothing, and gives focus back to the button', async () => {
+      const agreeCall = give()
+      await open({ config: NO_CONSENT })
+      promptButton()!.focus()
+      fireEvent.click(promptButton()!)
+      expect(document.activeElement).toBe(dialog())
+
+      fireEvent.click(notNowButton())
+
+      expect(dialog()).toBeNull()
+      expect(agreeCall).not.toHaveBeenCalled()
+      expect(promptButton()).not.toBeNull()
+      expect(mic()).toBeNull()
+      expect(document.activeElement).toBe(promptButton())
+    })
+
+    it('closes on Escape', async () => {
+      await open({ config: NO_CONSENT })
+      fireEvent.click(promptButton()!)
+
+      fireEvent.keyDown(document, { key: 'Escape' })
+
+      expect(dialog()).toBeNull()
+      expect(promptButton()).not.toBeNull()
+    })
+
+    it('sends the wording that was shown, then shows the microphone and who may record', async () => {
+      const agreeCall = give()
+      await open({ config: NO_CONSENT })
+
+      await agree()
+
+      expect(agreeCall).toHaveBeenCalledTimes(1)
+      expect(agreeCall).toHaveBeenCalledWith(VERSION)
+      expect(dialog()).toBeNull()
+      expect(promptButton()).toBeNull()
+      expect(mic()).not.toBeNull()
+      expect(screen.getByText('Voice answers: on')).toBeTruthy()
+      expect(av.options?.enabled).toBe(true)
+    })
+
+    it('does not start a recording by itself', async () => {
+      give()
+      await open({ config: NO_CONSENT })
+
+      await agree()
+      await pause(LONG_ENOUGH)
+
+      expect(av.start).not.toHaveBeenCalled()
+    })
+
+    it('puts focus on the microphone that has just appeared', async () => {
+      give()
+      await open({ config: NO_CONSENT })
+
+      await agree()
+
+      expect(document.activeElement).toBe(mic())
+    })
+
+    it('does not ask the server for the settings again', async () => {
+      give()
+      await open({ config: NO_CONSENT })
+
+      await agree()
+
+      expect(candidateAPI.getVoiceConfig).toHaveBeenCalledTimes(1)
+    })
+
+    it('brings back the hands-free switch, on if the candidate had chosen it', async () => {
+      give()
+      await open({ config: NO_CONSENT, handsFree: true })
+      expect(handsFreeSwitch()).toBeNull()
+
+      await agree()
+
+      expect(handsFreeSwitch()?.getAttribute('aria-checked')).toBe('true')
+      expect(av.options?.handsFree).toBe(true)
+    })
+
+    it('stays open and says so when it could not be saved, and lets the candidate try again', async () => {
+      const agreeCall = vi
+        .spyOn(candidateAPI, 'giveVoiceConsent')
+        .mockRejectedValueOnce(new Error('down'))
+        .mockResolvedValueOnce(ok(AGREED))
+      await open({ config: NO_CONSENT })
+      fireEvent.click(promptButton()!)
+
+      await act(async () => {
+        fireEvent.click(agreeButton())
+      })
+
+      expect(screen.getByRole('alert').textContent).toBe(FAILED_NOTICE)
+      expect(dialog()).not.toBeNull()
+      expect(mic()).toBeNull()
+
+      await act(async () => {
+        fireEvent.click(agreeButton())
+      })
+      expect(agreeCall).toHaveBeenCalledTimes(2)
+      expect(dialog()).toBeNull()
+      expect(mic()).not.toBeNull()
+    })
+
+    it('shows the new wording when it changed while the candidate was reading, and sends that one', async () => {
+      const agreeCall = vi
+        .spyOn(candidateAPI, 'giveVoiceConsent')
+        .mockRejectedValueOnce(refused(409, 'consent_version_changed'))
+        .mockResolvedValueOnce(ok({ ...AGREED, version: '2027-01-v2' }))
+      await open({ config: NO_CONSENT })
+      // The server now has newer wording.
+      vi.mocked(candidateAPI.getVoiceConfig).mockImplementation(async () =>
+        ok({ ...NO_CONSENT, consent: { ...NOT_AGREED, version: '2027-01-v2' } }),
+      )
+      fireEvent.click(promptButton()!)
+
+      await act(async () => {
+        fireEvent.click(agreeButton())
+      })
+
+      expect(screen.getByRole('alert').textContent).toBe(CHANGED_NOTICE)
+      expect(screen.getByText('Wording version 2027-01-v2')).toBeTruthy()
+      expect(dialog()).not.toBeNull()
+
+      await act(async () => {
+        fireEvent.click(agreeButton())
+      })
+      expect(agreeCall).toHaveBeenLastCalledWith('2027-01-v2')
+      expect(mic()).not.toBeNull()
+    })
+  })
+})
+
+describe('voice after the candidate has agreed to be recorded', () => {
+  it('shows the microphone, that voice answers are on, and how to withdraw', async () => {
+    await open({ config: ON })
+
+    expect(mic()).not.toBeNull()
+    expect(screen.getByText('Voice answers: on')).toBeTruthy()
+    expect(withdrawButton()).not.toBeNull()
+    expect(promptButton()).toBeNull()
+    expect(handsFreeSwitch()).not.toBeNull()
+    expect(dialog()).toBeNull()
+  })
+
+  it('lets the microphone record', async () => {
+    await open({ config: ON, handsFree: true })
+
+    expect(av.options?.enabled).toBe(true)
+    expect(av.options?.handsFree).toBe(true)
+  })
+
+  describe('withdrawing', () => {
+    it('asks the server once, and shows "Answer by voice" again', async () => {
+      const call = withdraw()
+      await open({ config: ON })
+
+      await act(async () => {
+        fireEvent.click(withdrawButton()!)
+      })
+
+      expect(call).toHaveBeenCalledTimes(1)
+      expect(mic()).toBeNull()
+      expect(promptButton()).not.toBeNull()
+      expect(screen.queryByText('Voice answers: on')).toBeNull()
+      expect(av.options?.enabled).toBe(false)
+    })
+
+    it('tells the candidate that voice answers are off and typing still works', async () => {
+      withdraw()
+      await open({ config: ON })
+
+      await act(async () => {
+        fireEvent.click(withdrawButton()!)
+      })
+
+      expect(toast).toHaveBeenCalledTimes(1)
+      expect(vi.mocked(toast).mock.calls[0]![0]).toMatch(/off.*type/i)
+      expect(toast.error).not.toHaveBeenCalled()
+    })
+
+    it('turns hands-free off and hides its switch, but keeps the choice', async () => {
+      withdraw()
+      await open({ config: ON, handsFree: true })
+      expect(av.options?.handsFree).toBe(true)
+
+      await act(async () => {
+        fireEvent.click(withdrawButton()!)
+      })
+
+      expect(av.options?.handsFree).toBe(false)
+      expect(handsFreeSwitch()).toBeNull()
+      expect(localStorage.getItem(HANDS_FREE_KEY)).toBe('1')
+    })
+
+    it('does not stop reading aloud, which never needed the agreement', async () => {
+      withdraw()
+      await open({ config: ON, remembered: true })
+      sp.stop.mockClear()
+
+      await act(async () => {
+        fireEvent.click(withdrawButton()!)
+      })
+
+      expect(sp.stop).not.toHaveBeenCalled()
+      expect(switchControl()).not.toBeNull()
+    })
+
+    it('keeps what the candidate has typed', async () => {
+      withdraw()
+      await open({ config: ON })
+      type('Half an answer')
+
+      await act(async () => {
+        fireEvent.click(withdrawButton()!)
+      })
+
+      expect(box().value).toBe('Half an answer')
+    })
+
+    it('throws a recording that is under way away first', async () => {
+      withdraw()
+      av.status = 'recording'
+      await open({ config: ON })
+
+      await act(async () => {
+        fireEvent.click(withdrawButton()!)
+      })
+
+      expect(av.cancel).toHaveBeenCalledTimes(1)
+    })
+
+    it('leaves the microphone alone when nothing is being recorded', async () => {
+      withdraw()
+      await open({ config: ON })
+
+      await act(async () => {
+        fireEvent.click(withdrawButton()!)
+      })
+
+      expect(av.cancel).not.toHaveBeenCalled()
+    })
+
+    it('says so, and keeps voice on, when the server could not be reached', async () => {
+      vi.spyOn(candidateAPI, 'withdrawVoiceConsent').mockRejectedValue(new Error('down'))
+      await open({ config: ON })
+
+      await act(async () => {
+        fireEvent.click(withdrawButton()!)
+      })
+
+      expect(toast.error).toHaveBeenCalledTimes(1)
+      expect(toast).not.toHaveBeenCalled()
+      expect(mic()).not.toBeNull()
+      expect(screen.getByText('Voice answers: on')).toBeTruthy()
+    })
+
+    it('sends one request when clicked twice, and shows that it is working', async () => {
+      let answer: (value: AxiosResponse<typeof NOT_AGREED>) => void = () => {}
+      const call = vi
+        .spyOn(candidateAPI, 'withdrawVoiceConsent')
+        .mockImplementation(() => new Promise((resolve) => (answer = resolve)))
+      await open({ config: ON })
+
+      fireEvent.click(withdrawButton()!)
+      fireEvent.click(withdrawButton()!)
+
+      expect(withdrawButton()?.textContent).toBe('Withdrawing…')
+      expect(call).toHaveBeenCalledTimes(1)
+      await act(async () => answer(ok(NOT_AGREED)))
+      expect(promptButton()).not.toBeNull()
+    })
+
+    it('lets the candidate agree again afterwards', async () => {
+      withdraw()
+      const agreeCall = give()
+      await open({ config: ON })
+
+      await act(async () => {
+        fireEvent.click(withdrawButton()!)
+      })
+      await agree()
+
+      expect(agreeCall).toHaveBeenCalledWith(VERSION)
+      expect(mic()).not.toBeNull()
+    })
+
+    it('stores nothing in the browser', async () => {
+      withdraw()
+      await open({ config: ON })
+
+      await act(async () => {
+        fireEvent.click(withdrawButton()!)
+      })
+
+      expect(localStorage.length).toBe(0)
+    })
+  })
+})
+
+describe('when the server refuses a recording for want of the agreement', () => {
+  /** What useVoiceAnswer does when the server answers 403 consent_required. */
+  async function serverRefuses() {
+    expect(av.options?.onConsentRequired).toBeTypeOf('function')
+    await act(async () => av.options!.onConsentRequired!())
+  }
+
+  it('tells the hook what to do about it', async () => {
+    await open({ config: ON })
+
+    expect(av.options?.onConsentRequired).toBeTypeOf('function')
+  })
+
+  it('asks for the agreement again, in place of the microphone', async () => {
+    await open({ config: ON })
+
+    await serverRefuses()
+
+    expect(screen.getByRole('dialog', { name: 'Answer by voice' })).toBeTruthy()
+    expect(mic()).toBeNull()
+    expect(promptButton()).not.toBeNull()
+    expect(av.options?.enabled).toBe(false)
+  })
+
+  it('turns hands-free off', async () => {
+    await open({ config: ON, handsFree: true })
+
+    await serverRefuses()
+
+    expect(av.options?.handsFree).toBe(false)
+    expect(handsFreeSwitch()).toBeNull()
+  })
+
+  it('keeps what the candidate typed', async () => {
+    await open({ config: ON })
+    type('Half an answer')
+
+    await serverRefuses()
+
+    expect(box().value).toBe('Half an answer')
+  })
+
+  it('leaves "Answer by voice" there after "Not now"', async () => {
+    await open({ config: ON })
+    await serverRefuses()
+
+    fireEvent.click(notNowButton())
+
+    expect(dialog()).toBeNull()
+    expect(promptButton()).not.toBeNull()
+    expect(mic()).toBeNull()
+  })
+
+  it('brings the microphone back when the candidate agrees again', async () => {
+    const agreeCall = give()
+    await open({ config: ON })
+    await serverRefuses()
+
+    await act(async () => {
+      fireEvent.click(agreeButton())
+    })
+
+    expect(agreeCall).toHaveBeenCalledWith(VERSION)
+    expect(dialog()).toBeNull()
+    expect(mic()).not.toBeNull()
+  })
+
+  it('makes no call to the server by itself', async () => {
+    const agreeCall = give()
+    const withdrawCall = withdraw()
+    await open({ config: ON })
+
+    await serverRefuses()
+
+    expect(agreeCall).not.toHaveBeenCalled()
+    expect(withdrawCall).not.toHaveBeenCalled()
+    expect(candidateAPI.getVoiceConfig).toHaveBeenCalledTimes(1)
   })
 })

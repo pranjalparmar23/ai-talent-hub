@@ -226,6 +226,23 @@ export interface VoiceConfig {
   tts_provider: "browser" | "orpheus";
   /** The longest recording the server accepts, in seconds. */
   max_recording_seconds: number;
+  /** Whether this candidate has agreed to being recorded (Phase 8, task 12). */
+  consent: VoiceConsent;
+}
+
+/**
+ * Where this candidate stands on voice recording. The server decides: `given` is true only
+ * when the candidate agreed to the version that is in force now.
+ */
+export interface VoiceConsent {
+  /** True when the candidate agreed to `version`, the wording in force now. */
+  given: boolean;
+  /** The wording in force now. Send it back when the candidate agrees. */
+  version: string;
+  /** When they agreed (UTC, ISO 8601). Null when they have not, or withdrew. */
+  accepted_at: string | null;
+  /** True when they agreed to an older wording, so they are asked again. */
+  outdated: boolean;
 }
 
 /** What a spoken answer is sent as. `VoiceRecording` from useVoiceRecorder fits it. */
@@ -410,6 +427,20 @@ export const candidateAPI = {
 
   // Voice (Phase 8)
   getVoiceConfig: () => api.get<VoiceConfig>("/candidate/voice/config"),
+
+  /**
+   * The candidate agrees to being recorded. `version` is the wording they were shown (from
+   * getVoiceConfig). A 409 "consent_version_changed" means the wording changed since: ask
+   * the server again, and show the new wording. Errors are read with voiceError.
+   */
+  giveVoiceConsent: (version: string) =>
+    api.post<VoiceConsent>("/candidate/voice/consent", { version }),
+
+  /**
+   * The candidate takes the agreement back. Recordings stop being accepted from now on;
+   * answers already saved stay. Safe to repeat.
+   */
+  withdrawVoiceConsent: () => api.delete<VoiceConsent>("/candidate/voice/consent"),
 
   /**
    * Turns one spoken answer into text. The recording is the raw request body (not

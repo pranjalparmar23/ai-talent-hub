@@ -14,6 +14,7 @@ import {
   type TranscribeResponse,
   type TranscribeUpload,
   type VoiceConfig,
+  type VoiceConsent,
 } from './api'
 
 // The real axios instance, with only the network replaced: what the browser would
@@ -53,6 +54,7 @@ describe('getVoiceConfig', () => {
     enabled: true,
     tts_provider: 'orpheus',
     max_recording_seconds: 90,
+    consent: { given: false, version: '2026-12-v1', accepted_at: null, outdated: false },
   }
 
   it('asks GET /candidate/voice/config, with no body', async () => {
@@ -80,6 +82,134 @@ describe('getVoiceConfig', () => {
     await candidateAPI.getVoiceConfig()
 
     expect(sent[0].headers.Authorization).toBe('Bearer tok-123')
+  })
+})
+
+// ── The agreement to be recorded (task 12) ───────────────────────────────────
+
+const AGREED: VoiceConsent = {
+  given: true,
+  version: '2026-12-v1',
+  accepted_at: '2026-12-17T09:30:15Z',
+  outdated: false,
+}
+
+/** Make the next call fail the way the server's voice errors do. */
+function refuses(status: number, code: string, message = 'Sentence for the screen.') {
+  reply = async (config) => {
+    throw new AxiosError('Request failed', 'ERR_BAD_REQUEST', config, null, {
+      status,
+      statusText: '',
+      data: { detail: { code, message } },
+      headers: {},
+      config,
+    })
+  }
+}
+
+describe('giveVoiceConsent', () => {
+  it('posts the wording the candidate was shown to /candidate/voice/consent, as JSON', async () => {
+    reply = async (c) => answer(c, AGREED)
+
+    await candidateAPI.giveVoiceConsent('2026-12-v1')
+
+    expect(sent).toHaveLength(1)
+    expect(sent[0].method).toBe('post')
+    expect(sent[0].url).toBe('/candidate/voice/consent')
+    expect(JSON.parse(String(sent[0].data))).toEqual({ version: '2026-12-v1' })
+    expect(sent[0].headers['Content-Type']).toMatch(/application\/json/)
+  })
+
+  it('sends nothing else: no user, no time, no interview', async () => {
+    await candidateAPI.giveVoiceConsent('2026-12-v1')
+
+    expect(Object.keys(JSON.parse(String(sent[0].data)))).toEqual(['version'])
+    expect(sent[0].params).toBeUndefined()
+  })
+
+  it('returns what the server said', async () => {
+    reply = async (c) => answer(c, AGREED)
+
+    const response = await candidateAPI.giveVoiceConsent('2026-12-v1')
+
+    expect(response.data).toEqual(AGREED)
+  })
+
+  it('sends the signed-in user token', async () => {
+    localStorage.setItem('access_token', 'tok-123')
+
+    await candidateAPI.giveVoiceConsent('2026-12-v1')
+
+    expect(sent[0].headers.Authorization).toBe('Bearer tok-123')
+  })
+
+  it('stores nothing in the browser', async () => {
+    await candidateAPI.giveVoiceConsent('2026-12-v1')
+
+    expect(localStorage.length).toBe(0)
+  })
+
+  it('gives consent_version_changed, with the sentence to show, when the wording moved on', async () => {
+    refuses(409, 'consent_version_changed', 'The wording changed. Please read it again.')
+
+    const error = await candidateAPI.giveVoiceConsent('2026-01-v0').catch(voiceError)
+
+    expect(error).toStrictEqual({
+      code: 'consent_version_changed',
+      message: 'The wording changed. Please read it again.',
+      status: 409,
+    })
+  })
+
+  it('gives network when the server does not answer', async () => {
+    reply = async () => {
+      throw new AxiosError('Network Error', 'ERR_NETWORK')
+    }
+
+    const error = await candidateAPI.giveVoiceConsent('2026-12-v1').catch(voiceError)
+
+    expect(error).toMatchObject({ code: 'network' })
+  })
+})
+
+describe('withdrawVoiceConsent', () => {
+  it('sends DELETE /candidate/voice/consent with no body', async () => {
+    reply = async (c) => answer(c, { ...AGREED, given: false, accepted_at: null })
+
+    await candidateAPI.withdrawVoiceConsent()
+
+    expect(sent).toHaveLength(1)
+    expect(sent[0].method).toBe('delete')
+    expect(sent[0].url).toBe('/candidate/voice/consent')
+    expect(sent[0].data).toBeUndefined()
+    expect(sent[0].params).toBeUndefined()
+  })
+
+  it('returns what the server said', async () => {
+    const body = { ...AGREED, given: false, accepted_at: null }
+    reply = async (c) => answer(c, body)
+
+    const response = await candidateAPI.withdrawVoiceConsent()
+
+    expect(response.data).toEqual(body)
+  })
+
+  it('sends the signed-in user token', async () => {
+    localStorage.setItem('access_token', 'tok-123')
+
+    await candidateAPI.withdrawVoiceConsent()
+
+    expect(sent[0].headers.Authorization).toBe('Bearer tok-123')
+  })
+
+  it('gives network when the server does not answer', async () => {
+    reply = async () => {
+      throw new AxiosError('Network Error', 'ERR_NETWORK')
+    }
+
+    const error = await candidateAPI.withdrawVoiceConsent().catch(voiceError)
+
+    expect(error).toMatchObject({ code: 'network' })
   })
 })
 
@@ -374,6 +504,21 @@ describe('a failed transcribeAnswer, read with voiceError', () => {
       message: 'Busy.',
       status: 429,
       retryAfter: 20,
+    })
+  })
+
+  it('gives consent_required, with the sentence to show, before the candidate has agreed', async () => {
+    fails(403, {
+      code: 'consent_required',
+      message: 'Please agree to voice recording before you record an answer.',
+    })
+
+    const error = await candidateAPI.transcribeAnswer(SESSION, recording).catch(voiceError)
+
+    expect(error).toStrictEqual({
+      code: 'consent_required',
+      message: 'Please agree to voice recording before you record an answer.',
+      status: 403,
     })
   })
 

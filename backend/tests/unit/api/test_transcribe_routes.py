@@ -35,11 +35,13 @@ from app.services.speech_service import (
     SpeechUnavailable,
     Transcript,
 )
+from app.services.voice_consent import VoiceConsentService
 from app.services.voice_quota_service import VoiceLimits, VoiceQuotaService
 from app.services.voice_service import VoiceService
 from tests.unit.agents.test_memory_agent import FakeRedis as MemoryFakeRedis
 from tests.unit.services.test_delivery_store import StoreRedis
 from tests.unit.services.test_interview_service import FakeEvaluator, FakeInterviewer
+from tests.unit.services.test_voice_consent import memory_consent, users_who_agreed
 from tests.unit.services.test_voice_quota_service import FakeClock
 from tests.unit.services.test_voice_service import TEXT, FakeSpeech
 
@@ -147,14 +149,22 @@ def interviews(monkeypatch, redis):
     return _interview_service(monkeypatch, redis)
 
 
+@pytest.fixture
+def consent():
+    """The candidate has agreed to voice recording (test_consent_routes covers the
+    candidate who has not)."""
+    return memory_consent(users_who_agreed(USER_ID))
+
+
 @pytest_asyncio.fixture
-async def client(interviews, voice):
-    """The real app, signed in as USER_ID."""
+async def client(interviews, voice, consent):
+    """The real app, signed in as USER_ID, who has agreed to voice recording."""
     # The app's per-IP limiter (100 calls a minute) counts across the whole test run,
     # so start each test with an empty count.
     rate_limit._request_counts.clear()
     app.dependency_overrides[InterviewService] = lambda: interviews
     app.dependency_overrides[VoiceService] = lambda: voice
+    app.dependency_overrides[VoiceConsentService] = lambda: consent
     app.dependency_overrides[get_current_user] = lambda: candidate(USER_ID)
     try:
         async with AsyncClient(
@@ -162,7 +172,12 @@ async def client(interviews, voice):
         ) as ac:
             yield ac
     finally:
-        for dependency in (InterviewService, VoiceService, get_current_user):
+        for dependency in (
+            InterviewService,
+            VoiceService,
+            VoiceConsentService,
+            get_current_user,
+        ):
             app.dependency_overrides.pop(dependency, None)
 
 
@@ -976,9 +991,18 @@ class TestOpenApi:
         assert paths == ["/api/candidate/interview/{session_id}/transcribe"]
 
     async def test_the_page_lists_the_success_and_every_error(self, operation):
-        assert {"200", "400", "404", "409", "413", "415", "422", "429", "503"} <= set(
-            operation["responses"]
-        )
+        assert {
+            "200",
+            "400",
+            "403",
+            "404",
+            "409",
+            "413",
+            "415",
+            "422",
+            "429",
+            "503",
+        } <= set(operation["responses"])
 
     async def test_the_page_describes_a_raw_audio_body(self, operation):
         content = operation["requestBody"]["content"]

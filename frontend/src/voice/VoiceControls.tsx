@@ -5,6 +5,9 @@
  *
  * - AnswerVoice: the microphone for the answer box (record, stop, cancel, status, errors),
  *   with a volume meter while recording.
+ * - ConsentPrompt: "Answer by voice", shown in place of the microphone until the candidate
+ *   has agreed to being recorded (task 12). It opens the agreement; it records nothing.
+ * - ConsentStatus: "Voice answers: on · Withdraw", shown once they have agreed.
  * - ReadAloudSwitch: "Read questions aloud" on or off.
  * - HandsFreeSwitch: "Hands-free answers" on or off.
  * - ListenButton: reads one question again, or stops it.
@@ -154,6 +157,58 @@ export function AnswerVoice({ voice, disabled = false }: AnswerVoiceProps) {
         {announcement}
       </div>
     </div>
+  )
+}
+
+// ── The agreement to be recorded ──────────────────────────────────────────────
+
+export interface ConsentPromptProps {
+  /** Open the agreement. */
+  onOpen: () => void
+  /** True while an answer is being sent. */
+  disabled?: boolean
+}
+
+/** Stands where the microphone would be, for a candidate who has not agreed to be recorded. */
+export function ConsentPrompt({ onOpen, disabled = false }: ConsentPromptProps) {
+  return (
+    <button
+      type="button"
+      onClick={onOpen}
+      disabled={disabled}
+      className={`h-10 rounded px-3 flex items-center gap-2 text-sm border border-white/[0.08] ${MUTED} hover:text-[#7CFFC4] hover:border-[#7CFFC4] transition-colors disabled:opacity-40 disabled:cursor-not-allowed`}
+    >
+      <Mic size={16} aria-hidden="true" />
+      Answer by voice
+    </button>
+  )
+}
+
+export interface ConsentStatusProps {
+  /** Take the agreement back. */
+  onWithdraw: () => void
+  /** The server is being asked. */
+  busy?: boolean
+}
+
+/** Tells the candidate that voice answers are on, and lets them switch them off. */
+export function ConsentStatus({ onWithdraw, busy = false }: ConsentStatusProps) {
+  return (
+    <p className={`flex items-center gap-2 text-xs ${MUTED}`}>
+      <span>Voice answers: on</span>
+      <span aria-hidden="true">·</span>
+      <button
+        type="button"
+        onClick={() => {
+          if (!busy) onWithdraw()
+        }}
+        aria-disabled={busy}
+        aria-label="Withdraw permission to record my voice"
+        className="underline underline-offset-2 hover:text-[#E7ECF3]"
+      >
+        {busy ? 'Withdrawing…' : 'Withdraw'}
+      </button>
+    </p>
   )
 }
 

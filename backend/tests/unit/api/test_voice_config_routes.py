@@ -1,15 +1,19 @@
 """Route-level tests for GET /api/candidate/voice/config.
 
 The app asks this once, before it shows any voice control: is voice on, which voice
-reads the interviewer's questions, and how long may a recording be. It goes through the
-real app, so these tests see sign-in, the response shape, CORS, the OpenAPI page and the
-promise that the answer holds nothing secret and costs nothing (no Redis, no Groq).
+reads the interviewer's questions, how long may a recording be, and has this candidate
+agreed to voice recording (Task 12). It goes through the real app, so these tests see
+sign-in, the response shape, CORS, the OpenAPI page and the promise that the answer holds
+nothing secret and costs nothing (no Redis, no Groq).
 
-What is real: the app and its middleware, VoiceService and its settings. What is fake:
-the Redis behind the quota counters and Groq, so nothing here uses the network or a key.
+What is real: the app and its middleware, VoiceService and its settings, and
+VoiceConsentService (its database methods replaced by a dictionary). What is fake: the
+Redis behind the quota counters and Groq, so nothing here uses the network, a database
+or a key.
 """
 
 import logging
+import uuid
 
 import pytest
 import pytest_asyncio
@@ -19,9 +23,15 @@ from app.main import app
 from app.middleware import rate_limit
 from app.middleware.auth import get_current_user
 from app.services.voice_cache import ClipCache
+from app.services.voice_consent import DEFAULT_CONSENT_VERSION, VoiceConsentService
 from app.services.voice_quota_service import VoiceLimits, VoiceQuotaService
 from app.services.voice_service import VoiceService
 from tests.unit.api.test_transcribe_routes import OTHER_USER_ID, USER_ID, candidate
+from tests.unit.services.test_voice_consent import (
+    NOW,
+    Users,
+    memory_consent,
+)
 from tests.unit.services.test_voice_quota_service import FakeClock, FakeRedis
 from tests.unit.services.test_voice_service import FakeSpeech, FakeTts
 
@@ -29,7 +39,15 @@ pytestmark = pytest.mark.asyncio
 
 URL = "/api/candidate/voice/config"
 ORIGIN = "http://localhost:5173"
-FIELDS = {"enabled", "tts_provider", "max_recording_seconds"}
+VOICE_FIELDS = {"enabled", "tts_provider", "max_recording_seconds"}
+FIELDS = VOICE_FIELDS | {"consent"}
+# A candidate who has not agreed yet, as the app is told.
+NOT_AGREED = {
+    "given": False,
+    "version": DEFAULT_CONSENT_VERSION,
+    "accepted_at": None,
+    "outdated": False,
+}
 
 
 # ── Fixtures ──────────────────────────────────────────────────────────────────
@@ -55,11 +73,33 @@ def voice(redis):
     return service
 
 
+@pytest.fixture(autouse=True)
+def settings(monkeypatch):
+    monkeypatch.delenv("VOICE_CONSENT_VERSION", raising=False)
+
+
+@pytest.fixture
+def users() -> Users:
+    """Two candidates who exist and have not agreed to voice recording."""
+    table = Users()
+    table.rows = {
+        uuid.UUID(USER_ID): [None, None],
+        uuid.UUID(OTHER_USER_ID): [None, None],
+    }
+    return table
+
+
+@pytest.fixture
+def consent(users):
+    return memory_consent(users)
+
+
 @pytest_asyncio.fixture
-async def client(voice):
-    """The real app, signed in as USER_ID."""
+async def client(voice, consent):
+    """The real app, signed in as USER_ID, who has not agreed to voice recording."""
     rate_limit._request_counts.clear()  # the per-IP limiter counts the whole run
     app.dependency_overrides[VoiceService] = lambda: voice
+    app.dependency_overrides[VoiceConsentService] = lambda: consent
     app.dependency_overrides[get_current_user] = lambda: candidate(USER_ID)
     try:
         async with AsyncClient(
@@ -67,7 +107,7 @@ async def client(voice):
         ) as ac:
             yield ac
     finally:
-        for dependency in (VoiceService, get_current_user):
+        for dependency in (VoiceService, VoiceConsentService, get_current_user):
             app.dependency_overrides.pop(dependency, None)
 
 
@@ -86,17 +126,21 @@ class TestAnswer:
             "enabled": True,
             "tts_provider": "browser",
             "max_recording_seconds": 120,
+            "consent": NOT_AGREED,
         }
 
-    async def test_it_has_exactly_these_three_fields(self, client):
+    async def test_it_has_exactly_these_four_fields(self, client):
         assert set(await config(client)) == FIELDS
 
-    async def test_the_types_are_a_flag_a_name_and_a_whole_number(self, client):
+    async def test_the_types_are_a_flag_a_name_a_whole_number_and_the_consent(
+        self, client
+    ):
         body = await config(client)
 
         assert type(body["enabled"]) is bool
         assert type(body["tts_provider"]) is str
         assert type(body["max_recording_seconds"]) is int
+        assert type(body["consent"]) is dict
 
     @pytest.mark.parametrize("provider", ["browser", "orpheus"])
     async def test_the_voice_that_reads_questions_follows_the_server(
@@ -128,13 +172,41 @@ class TestAnswer:
             "enabled": False,
             "tts_provider": "orpheus",
             "max_recording_seconds": 30,
+            "consent": NOT_AGREED,
         }
 
-    async def test_the_same_answer_for_every_signed_in_user(self, client, voice):
+    async def test_the_same_answer_for_every_user_with_the_same_agreement(
+        self, client, voice
+    ):
         mine = await config(client)
         app.dependency_overrides[get_current_user] = lambda: candidate(OTHER_USER_ID)
 
         assert await config(client) == mine
+
+    async def test_only_the_consent_depends_on_the_user(self, client, users):
+        mine = await config(client)
+        users.rows[uuid.UUID(OTHER_USER_ID)] = [NOW, DEFAULT_CONSENT_VERSION]
+        app.dependency_overrides[get_current_user] = lambda: candidate(OTHER_USER_ID)
+
+        theirs = await config(client)
+
+        assert theirs["consent"]["given"] is True
+        assert mine["consent"]["given"] is False
+        assert {k: v for k, v in theirs.items() if k != "consent"} == {
+            k: v for k, v in mine.items() if k != "consent"
+        }
+
+    async def test_the_consent_follows_the_candidate_s_agreement(self, client, users):
+        users.rows[uuid.UUID(USER_ID)] = [NOW, DEFAULT_CONSENT_VERSION]
+
+        consent = (await config(client))["consent"]
+
+        assert consent == {
+            "given": True,
+            "version": DEFAULT_CONSENT_VERSION,
+            "accepted_at": "2026-12-17T09:30:15Z",
+            "outdated": False,
+        }
 
 
 class TestFromTheEnvironment:
@@ -161,6 +233,7 @@ class TestFromTheEnvironment:
             "enabled": True,
             "tts_provider": "browser",
             "max_recording_seconds": 120,
+            "consent": NOT_AGREED,
         }
 
     async def test_orpheus_when_the_server_is_set_to_orpheus(
@@ -238,6 +311,7 @@ class TestNoCost:
         redis.down = True
 
         assert set(await config(client)) == FIELDS
+        assert (await config(client))["consent"] == NOT_AGREED
 
     async def test_it_calls_neither_speech_service(self, client, voice):
         await config(client)
@@ -346,7 +420,7 @@ class TestOpenApi:
         assert list(item) == ["get"]
         assert "requestBody" not in item["get"]
 
-    async def test_the_page_describes_the_three_fields(self, schema):
+    async def test_the_page_describes_the_four_fields(self, schema):
         model = schema["components"]["schemas"]["VoiceConfigResponse"]
 
         assert set(model["properties"]) == FIELDS
@@ -354,6 +428,7 @@ class TestOpenApi:
         assert model["properties"]["enabled"]["type"] == "boolean"
         assert model["properties"]["max_recording_seconds"]["type"] == "integer"
         assert model["properties"]["tts_provider"]["enum"] == ["browser", "orpheus"]
+        assert model["properties"]["consent"]["$ref"].endswith("/VoiceConsentStatus")
 
     async def test_the_success_uses_that_model(self, schema):
         ok = schema["paths"][URL]["get"]["responses"]["200"]

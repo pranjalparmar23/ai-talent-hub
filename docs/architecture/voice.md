@@ -1,6 +1,6 @@
 # Voice interview architecture
 
-**Status:** decided 2026-11-25 (Phase 8, Task 1), numbers measured the same day. Implementation follows in Tasks 2–17 (Tasks 2–11 are done).
+**Status:** decided 2026-11-25 (Phase 8, Task 1), numbers measured the same day. Implementation follows in Tasks 2–17 (Tasks 2–12 are done).
 **Owner:** Dev Lead. **Related:** Decision D6 (speech stack), risks R3, R4, R11.
 
 This page records how the interview gets a voice, why, and which numbers the choice rests on. Everything runs on the **Groq free tier**; no paid service is used.
@@ -18,6 +18,7 @@ This page records how the interview gets a voice, why, and which numbers the cho
 | 7 | Limits | Per-user **and** organisation-wide daily counters in Redis (the Groq limits belong to the organisation, not to one user). |
 | 8 | Language | **English only** for the first release. |
 | 9 | Streaming | Out of scope (Task 17, WebSocket). Each answer is one upload and one reply. |
+| 10 | Consent | **Recording needs the candidate's agreement**, kept on the account and tied to a version of the wording (Task 12). The server refuses `/transcribe` without it; the screen shows "Answer by voice" instead of the microphone until it is given. Reading questions aloud, typing and feedback need none. |
 
 ### Why speaking is browser-first
 
@@ -225,10 +226,11 @@ Messages and details never contain the API key or the audio, and Groq's own erro
 
 1. Signed in (401).
 2. The interview is the caller's (404, which also covers an unknown or invalid id) and still open (409).
-3. The body is not empty (400) and not over the size limit (413).
-4. The declared length is not over the longest answer plus 2 s of grace (413 `too_long`).
-5. Quota is reserved for the declared length, or for the longest answer when none was declared (429 or 503).
-6. Groq Whisper is called, and the reservation is settled:
+3. The candidate has agreed to being recorded (403 `consent_required`, added in Task 12). This comes before the body is read, so nothing is counted and nothing goes to Groq.
+4. The body is not empty (400) and not over the size limit (413).
+5. The declared length is not over the longest answer plus 2 s of grace (413 `too_long`).
+6. Quota is reserved for the declared length, or for the longest answer when none was declared (429 or 503).
+7. Groq Whisper is called, and the reservation is settled:
 
 | Outcome | Quota | Answer |
 |---|---|---|
@@ -358,7 +360,7 @@ rec.cancel()  // throws the recording away; nothing is delivered
 
 **Microphone safety.** The microphone is released (every track stopped, so the browser's recording light goes off) when the recording ends, is cancelled, fails, and when the screen is left. A permission answer that arrives after `cancel()` or after the screen has gone is released at once and starts nothing. A late report from an old recording cannot disturb a new one. React strict mode, which mounts effects twice in development, is covered by a test.
 
-**Privacy.** The audio is a `Blob` in memory, handed to `onRecording`; the hook keeps no copy. Nothing is written to `localStorage`, `sessionStorage`, IndexedDB or the console (a test checks the console and storage). The hook asks for audio only. It does not ask for consent: Task 12 decides whether the microphone button is shown at all.
+**Privacy.** The audio is a `Blob` in memory, handed to `onRecording`; the hook keeps no copy. Nothing is written to `localStorage`, `sessionStorage`, IndexedDB or the console (a test checks the console and storage). The hook asks for audio only. It does not ask for consent: the screen does (Task 12, see Privacy and consent), and shows the microphone only after it is given.
 
 **Not in this task.** Voice-activity detection and a volume meter (Task 9), browser speech recognition (not used, see Privacy), sending the recording and showing the controls (Task 8).
 
@@ -374,7 +376,7 @@ rec.cancel()  // throws the recording away; nothing is delivered
 
 `frontend/src/voice/useSpeech.ts` reads one interviewer question aloud, and `frontend/src/voice/speechSupport.ts` holds the parts that need no speaker, so they can be tested without one. The hook only speaks: when to read, the on/off choice and the Replay button are Task 8. The backend got one small endpoint so that the app knows what the server is set to.
 
-**Voice settings endpoint.** `GET /api/candidate/voice/config` (sign-in needed, in `docs/api/api-reference.md`) returns `{enabled, tts_provider, max_recording_seconds}`: the same values as `VOICE_ENABLED`, `VOICE_TTS_PROVIDER` and `VOICE_MAX_RECORDING_SECONDS`. Before this the browser could not tell whether the server used Orpheus, since the setting lives only on the server. It holds no key, no limit number and nothing about the user, and it uses no Redis and no Groq, so it works even when the quota is used up or Redis is down. The screen asks once when it opens (Task 8) and passes `tts_provider` to the hook and `max_recording_seconds` to the recorder (this closes open item 13). **A `max_recording_seconds` of 0 means speech to text is switched off on the server**, so the screen must not show the microphone then.
+**Voice settings endpoint.** `GET /api/candidate/voice/config` (sign-in needed, in `docs/api/api-reference.md`) returns `{enabled, tts_provider, max_recording_seconds, consent}`: the first three are the same values as `VOICE_ENABLED`, `VOICE_TTS_PROVIDER` and `VOICE_MAX_RECORDING_SECONDS`; `consent` (added in Task 12) is where this candidate stands on being recorded. Before this the browser could not tell whether the server used Orpheus, since the setting lives only on the server. It holds no key and no limit number, and nothing about the user except `consent`. It uses no Redis and no Groq, so it works even when the quota is used up or Redis is down; it does read the candidate's row in the database for `consent`. The screen asks once when it opens (Task 8) and passes `tts_provider` to the hook and `max_recording_seconds` to the recorder (this closes open item 13). **A `max_recording_seconds` of 0 means speech to text is switched off on the server**, so the screen must not show the microphone then.
 
 ```ts
 const speech = useSpeech({ provider: config.tts_provider })   // 'browser' (default) or 'orpheus'
@@ -520,7 +522,7 @@ All eight numbers are in `DEFAULT_ACTIVITY_OPTIONS` (`calibrationMs`, `minThresh
 
 **Accessibility, as far as this task goes.** The meter is `role="meter"` with a value; the switch is a real switch; the hint under the button says what will happen ("stops when you pause"), and a polite live region announces once that the recording stops by itself. The meter's colour change is not the only sign (it is also a value and a state), and its animation stops for people who ask for less motion. Keyboard use, focus order, screen-reader checks and the size of the Listen tap target are Task 13.
 
-**Privacy.** The audio is analysed in the browser as numbers; it is not copied, recorded or sent anywhere by this hook. The recording itself is handled as in Task 6. The only new thing stored is the yes/no `voice.handsFree`. Because the microphone opens without a click on it, Task 12 must put the consent step in front of hands-free.
+**Privacy.** The audio is analysed in the browser as numbers; it is not copied, recorded or sent anywhere by this hook. The recording itself is handled as in Task 6. The only new thing stored is the yes/no `voice.handsFree`. Because the microphone opens without a click on it, Task 12 put the consent step in front of hands-free: it cannot be on without the agreement.
 
 **Tests.** `voiceActivity.test.ts` (105), `useAudioLevel.test.tsx` (57), `useVoiceRecorder.test.tsx` (86), `useVoiceAnswer.test.tsx` (82, with a stand-in recorder and level) and `useVoiceAnswer.recorder.test.tsx` (21, with the real recorder and level over a fake microphone), `VoiceControls.test.tsx` (82), `useVoiceSettings.test.tsx` (66), `voiceMessages.test.ts` (87) and `candidate/InterviewChat.test.tsx` (97, with real timers for the pause after reading). Each was checked by changing the code on purpose (mutation check) and adding a test for every change that nothing caught.
 
@@ -631,15 +633,87 @@ The feedback screen shows the delivery report from `/feedback` in a section call
 3. Open the feedback of an interview that was typed only: no such section.
 4. Compare an answer you know had "um" in it: the count is at least that many but may be lower, which is what the caution says.
 
+## Privacy and consent (Task 12)
+
+A candidate has to agree before the first recording. The agreement belongs to the account, is tied to a version of the wording, and is checked by the server, so a changed screen, a stale tab or a hand-made request cannot get round it.
+
+**Wording.** The text is in `frontend/src/voice/consentText.ts`: where the recording goes (our server, then Groq, which turns it into text), that we do not keep the recording, that the text becomes the answer and can be edited like a typed one, that only a few numbers about how they spoke are kept (not the words or the sound) and that recruiters do not see them, that typing is always possible, and that the permission can be taken back. It is a draft written for this project, not legal advice: see open item 45.
+
+**What is stored (backend).**
+
+| What | Where |
+|---|---|
+| When the candidate agreed (UTC) and to which version | `users.voice_consent_at` and `users.voice_consent_version`, both empty when never agreed or withdrawn (migration `c9e4a7d12f05`) |
+| The version in force | `VOICE_CONSENT_VERSION` in the environment, default `2026-12-v1`; letters, digits, `.`, `_` and `-`, at most 64, or the default is used with a warning |
+
+An agreement counts only when the stored version is the one in force now. After a version change the old agreements stop counting and the candidate is asked again (`outdated: true`). A time with no version is not an agreement. A database error is never taken as agreement.
+
+**Endpoints** (`docs/api/api-reference.md`, 32 in all):
+
+| Call | What it does |
+|---|---|
+| `GET /api/candidate/voice/config` | Now also returns `consent`: `{given, version, accepted_at, outdated}` |
+| `POST /api/candidate/voice/consent` | Body `{version}`: the wording the candidate was shown. Records the agreement. `409 consent_version_changed` if that is no longer the wording in force; repeating it keeps the first time |
+| `DELETE /api/candidate/voice/consent` | Withdraws. Safe to repeat |
+| `POST …/transcribe` | `403 consent_required` without an agreement, before the body is read: nothing is counted and nothing is sent to Groq |
+
+**Withdrawing** stops future recordings. Answers already given, and their delivery numbers, stay (open item 47). Reading questions aloud, `/speak`, typing and the feedback page never needed the agreement and are not affected.
+
+**Recruiters never see delivery numbers.** The recruiter service reads only the saved feedback, and the delivery report is a separate column that is never saved into it. Tests walk every response schema under `/api/recruiter` for any field with "delivery" in its name and scan the recruiter routes and service for the word, so adding one fails the build.
+
+**The screen** (`frontend/src/voice/` and `InterviewChat.tsx`):
+
+| File | Job |
+|---|---|
+| `consentText.ts` | All the words: the dialog, both buttons and three notices (older wording, wording changed while reading, not saved) |
+| `ConsentDialog.tsx` | The dialog. Opens only when asked. Agreeing reports `onClose(true)` and starts nothing |
+| `useVoiceSettings.ts` | Reads `consent` from the settings. `consentGiven`, `consentVersion`, `consentOutdated`, `consentBusy`, `canRecord` (microphone available **and** agreed), `giveConsent()`, `withdrawConsent()`, `markConsentMissing()`. Settings with no usable `consent` make voice unavailable |
+| `useVoiceAnswer.ts` | `onConsentRequired`: called when the server answers 403 `consent_required` |
+| `VoiceControls.tsx` | `ConsentPrompt` ("Answer by voice") and `ConsentStatus` ("Voice answers: on · Withdraw") |
+| `InterviewChat.tsx` | Puts them together |
+
+| State | Microphone area | Hands-free switch |
+|---|---|---|
+| Voice off, or speech to text off (0 s), or settings not loaded | nothing | hidden |
+| Voice on, not agreed (or the wording changed) | **Answer by voice** button, which opens the dialog | hidden |
+| Voice on, agreed | the microphone, and "Voice answers: on · Withdraw" | shown |
+
+**What happens**
+
+- **Agree.** The dialog sends the version it showed. If the server says the wording changed, the new wording is loaded, the dialog says so, and the candidate must read it and agree again. When it is saved the dialog closes and focus moves to the microphone that has just appeared. Nothing is recorded until they click it. A hands-free choice made before comes back on, since the candidate made it (open item 51).
+- **Not now, Escape, a click outside.** The dialog closes, nothing is recorded, focus goes back to "Answer by voice".
+- **Withdraw.** A recording under way is thrown away, then the server is asked. The microphone becomes "Answer by voice" again, hands-free is off (its remembered choice is kept) and a short message says typing still works. If the server cannot be reached the agreement stays and a message says so.
+- **The server refuses a recording (`consent_required`).** For example the candidate withdrew in another window. The screen treats the agreement as gone, opens the dialog and shows no error text of its own. What was typed is kept.
+- **Hands-free.** It cannot be on without the agreement: the switch is hidden, the hook reports it off whatever was chosen, and the microphone never opens by itself.
+
+**Accessibility of the dialog.** A modal dialog with a name and a description; focus moves in, goes round on Tab and Shift+Tab, is pulled back if it strays, and returns to the opener when it closes; Escape closes it; while the server is asked the buttons ignore clicks but stay focusable; the page behind cannot scroll. The full pass with screen readers is Task 13.
+
+**Tests.** Backend: `test_voice_consent.py` (the service), `test_consent_routes.py` (the endpoints, the gate, and the recruiter checks), and the config and transcribe route tests. Frontend: `ConsentDialog.test.tsx` (50), `consentText.test.ts` (9, which fail if a disclosure is edited out), and new tests in `useVoiceSettings.test.tsx`, `useVoiceAnswer.test.tsx`, `VoiceControls.test.tsx`, `api.voice.test.ts` and `InterviewChat.test.tsx`. Each part was checked by changing the code on purpose, and a test was added for every change that nothing caught.
+
+**Changing the wording.** Change `consentText.ts` **and** `VOICE_CONSENT_VERSION` in the same release. If only the text changes, candidates stay recorded as having agreed to words they never saw (open item 48).
+
+**Manual check** (backend and frontend running, a candidate who has never agreed):
+
+1. `alembic upgrade head`, then `alembic heads` shows only `c9e4a7d12f05`.
+2. Open an interview. Under the answer box there is **Answer by voice**, not the microphone. There is no hands-free switch. Typing, sending, the read-aloud switch and Listen all work.
+3. Send a recording to `/transcribe` with curl (as in the Transcribe section): `403` with `"code": "consent_required"`.
+4. Click **Answer by voice**. The dialog reads out its title and text. Tab and Shift+Tab stay inside it. Escape closes it and focus goes back to the button. Open it again.
+5. Click **Agree and continue**. The dialog closes, the microphone appears with focus on it, and "Voice answers: on · Withdraw" shows. Nothing records until you click the microphone. In the database `users.voice_consent_at` and `voice_consent_version` are now filled in for this account.
+6. Record an answer: the words appear in the answer box.
+7. Click **Withdraw**: the microphone is replaced by "Answer by voice", a message says typing still works, and the two database columns are empty. The same curl as in step 3 gives `403` again.
+8. Agree again, then set a new `VOICE_CONSENT_VERSION` in `backend/.env` and restart the backend. Reload the page: the microphone is gone, and the dialog (opened by "Answer by voice") says the wording was updated.
+9. Agree in one window, open the same interview in a second, and withdraw in the first. Record in the second: the dialog opens and no error line appears.
+
 ## Privacy
 
-- Consent is asked before the first recording (Task 12). Without it the microphone button does not appear.
+- Consent is asked before the first recording (Task 12, see the section above). The server refuses `/transcribe` without it, and the screen shows "Answer by voice" instead of the microphone until it is given. The agreement (a time and a wording version) is the only new thing kept on the account; it is cleared when the candidate withdraws.
 - Audio leaves the candidate's browser for our backend, and from there for Groq. Both steps are named in the consent text.
 - A spoken question made with Orpheus is the interviewer's question, not the candidate's voice. The question text is sent to Groq; the clip is cached in Redis for 3 days with no user id in the key (see the Speak endpoint section).
 - The recorder keeps the audio only in memory until it is handed to the upload, and releases the microphone when the recording ends, is cancelled or the screen is left (see the Voice recorder section).
 - The only things the interview screen stores in the browser are the yes/no of "Read questions aloud" (`localStorage`, key `voice.readAloud`) and of "Hands-free answers" (key `voice.handsFree`). Transcripts and audio are never stored there.
 - Delivery numbers (Task 10, see its section) are kept as numbers only: no audio, no text, no word-by-word times. A recording's numbers wait in Redis for at most 2 hours (`VOICE_DELIVERY_TTL_SECONDS`) and are deleted when the answer is sent; the saved numbers belong to the interview.
-- Hands-free opens the microphone without a click on the microphone button, so the consent step (Task 12) must come before it: no auto-open until consent is given.
+- Hands-free opens the microphone without a click on the microphone button, so it cannot be on without the agreement (Task 12): the switch is hidden and the microphone never opens by itself until it is given.
+- Recruiters do not see delivery numbers; the recruiter API has no such field and tests check that (Task 12, open item 41).
 - Browser speech synthesis runs on the device. Browser speech **recognition** is not used by default: support is uneven and some browsers send audio to the vendor's servers. Treat that as unverified until checked (open items).
 - The measurement script uses synthetic sentences only, saves no audio, and never writes the API key.
 - Monitoring (risk R11) must not log transcripts or audio; only sizes, durations, status codes and latency.
@@ -658,7 +732,7 @@ The feedback screen shows the delivery report from `/feedback` in a section call
 | 9 | Hands-free / voice activity detection — **done** | Browser-side detection, no library; the candidate still presses Send |
 | 10 | Delivery metrics — **done** | Numbers from word times (pace, filler words, long pauses); only numbers are kept, never audio or text |
 | 11 | Feedback card — **done** | Shows the `delivery` report that `/feedback` returns, on the feedback screen |
-| 12 | Privacy and consent | Privacy section above |
+| 12 | Privacy and consent — **done** | Agreement kept on the account and tied to a wording version; `/transcribe` refuses without it; the screen asks first and hands-free waits for it |
 | 13 | Accessibility and language | English only first |
 | 14–15 | Unit tests, cross-browser QA | — |
 | 16 | Voice evaluation set (word error rate, latency, LangSmith) | Uses the same measuring approach as the script |
@@ -729,7 +803,7 @@ Each full run spends about 550 of the 3,600 daily Orpheus tokens, so do not run 
 24. **A waiting question is read after every reload.** With "Read questions aloud" on, opening or reloading a screen reads the question that is waiting. A browser that refuses sound without a click shows the Play button instead.
 25. **The choice is per browser.** The switch is remembered in `localStorage`, not per user, so two people who share a browser share it.
 26. **The screen is tested with stand-ins.** `InterviewChat.test.tsx` replaces `useSpeech` and `useVoiceAnswer`; each has its own tests, and `useVoiceAnswer.recorder.test.tsx` joins the recorder to it. The full screen with a real microphone and voice is only covered by the manual check.
-27. **Hands-free must wait for consent (Task 12).** The microphone opens without a click on the microphone button, so Task 12 has to gate the auto-open: no hands-free until the candidate has agreed to the recording.
+27. **Hands-free must wait for consent (Task 12).** The microphone opens without a click on the microphone button, so Task 12 has to gate the auto-open: no hands-free until the candidate has agreed to the recording. *Resolved in Task 12:* `useVoiceSettings` reports hands-free as off without the agreement, the switch is hidden, and the server refuses the recording anyway.
 28. **Detector numbers are guesses until tried on real rooms.** 1.8 s of quiet, 150 ms to start, a threshold of 0.02 and a ratio of three come from reasoning and fake audio, not from real answers. Check with real microphones in quiet and noisy rooms (Task 15), and with slow or hesitant speakers: a pause for thought of more than 1.8 s ends the answer (the candidate can click the microphone again and the words are added). The numbers are options, so a change is small.
 29. **The room is measured once.** The background noise is taken in the first 300 ms. A room that gets much louder later is not measured again, so a noisy start can end an answer late and a quiet start in a room that becomes noisy can fail to end it (the candidate stops it by hand).
 30. **iOS Safari and automatic microphone use.** Safari may refuse `getUserMedia` or an audio context that did not start from a click, and Web Audio may stay suspended. When the audio context does not run the volume meter and pause detection are off (the 2 s check) and the microphone button works as before; whether the automatic opening itself works on iOS is checked in Task 15.
@@ -744,10 +818,17 @@ Each full run spends about 550 of the 3,600 daily Orpheus tokens, so do not run 
 38. **A spoken answer needs a valid clip id.** If the word times or Redis fail, the answer is treated as typed and the evaluator gets no "spoken" note, so a misheard technical term could cost a point. Rare, and fail-open on purpose; watch for it in the logs after real use.
 39. **A mixed answer measures only the spoken part.** A candidate who types most of an answer and speaks one sentence gets numbers for that sentence. The card does not show a word count (it would not help the candidate or a recruiter), so a very short spoken part is simply not given a pace (under 10 words or 5 s) and the scope line says how many answers were spoken.
 40. **Redis eviction.** A measurement waits in Redis for up to 2 hours. With `maxmemory` eviction (open item 10) it can be lost before the answer is sent; the answer is then simply not measured.
-41. **Delivery is not shown to a recruiter.** `/feedback` returns it to the candidate. Whether a recruiter may see it (it could be read as a judgement of the person) is a product decision for Task 12.
+41. **Delivery is not shown to a recruiter.** `/feedback` returns it to the candidate. Whether a recruiter may see it (it could be read as a judgement of the person) was a product decision for Task 12. *Decided:* no. The recruiter API has no such field, tests check the recruiter response schemas and sources, and the consent wording tells the candidate so. Reverse it only together with the wording and a new `VOICE_CONSENT_VERSION`.
 42. **The pace guide is general, not ours.** "Roughly 120 to 160 words a minute" is a common rule of thumb for clear speech and is not measured on our candidates. Check it in Task 16 and change the sentence (`PACE_HINT` in `deliveryFormat.ts`) if real interview answers sit elsewhere.
 43. **No verdict on the card, on purpose.** A candidate may want to be told whether a number is high. Add that only after Task 16 has set limits from real recordings, and keep it out of the score.
 44. **The card is checked with a test browser only.** Screen readers, keyboard order and zoom are Task 13; the real page in Chrome, Firefox, Safari and Edge is Task 15.
+45. **The consent wording is a draft.** It was written for this project and has not been checked by anyone who gives legal advice. Have it checked against the data protection rules that apply to your candidates (and the Groq terms) before real candidates use it.
+46. **What Groq does with the audio is not stated.** The wording says Groq "handles it under its own terms". Read the organisation's Groq data and retention terms and settings, and say something more exact in the wording if they allow it (and change the version).
+47. **Withdrawing does not delete.** It stops new recordings. Answers already sent, and the delivery numbers saved with them, stay, and the wording says so. There is no call that deletes a candidate's delivery numbers. Whether there should be is a product and legal question.
+48. **The wording and its version are changed by hand, in two places.** The text is in the frontend (`consentText.ts`) and the version is on the server (`VOICE_CONSENT_VERSION`); nothing joins them. A forgotten bump leaves candidates held to words they did not see. Moving the text to the server, so that the version is its hash, would close this.
+49. **Consent is read from the database every time.** One row, on every settings call and every `/transcribe`, with no cache, so a withdrawal takes effect at once. If the database is down, settings fail (voice stays hidden) and `/transcribe` refuses: deliberate, since a database error is never taken as agreement. Measure the cost only if it ever shows.
+50. **Focus in the dialog is tested in a test browser only.** Safari, and Firefox on macOS, do not focus a button when it is clicked, so "focus goes back to the button that opened it" may land on the page instead. Screen readers and real browsers are Tasks 13 and 15.
+51. **The agreement follows the account, the choices follow the browser.** Agreement is per account; "Hands-free answers" and "Read questions aloud" are per browser (open item 25). A candidate who withdraws and agrees again gets a hands-free choice they made earlier back on, since the switch is shown on when they come back.
 
 ## Sources (read 2026-11-25)
 
@@ -762,6 +843,7 @@ Each full run spends about 550 of the 3,600 daily Orpheus tokens, so do not run 
 - 2026-11-25: Measured numbers added. Orpheus costs one token per character, and half its clips were nearly silent; the Orpheus terms must be accepted in the Groq console before first use (done for this organisation).
 - 2026-11-26: Task 2 added the quota and cost guard (`voice_quota_service.py`) and the `VOICE_*` quota settings.
 - 2026-11-26: Task 3 added the speech-to-text client (`speech_service.py`) with the silence and filler filter. Checked against real Groq output for the four saved clips: audio length is the longer of the last segment's end and the declared length; a refused recording carries its length so quota is adjusted, not released.
+- 2026-12-17: Task 12 added consent to being recorded. Backend: `users.voice_consent_at` and `voice_consent_version` (migration `c9e4a7d12f05`), `VoiceConsentService` (`voice_consent.py`) and `VOICE_CONSENT_VERSION`, `consent` in `GET /voice/config`, `POST` and `DELETE /voice/consent`, and `403 consent_required` from `/transcribe` before the body is read; tests that no recruiter response carries delivery data. Frontend: `consentText.ts`, `ConsentDialog.tsx`, the consent state and calls in `useVoiceSettings` and `api.ts`, `onConsentRequired` in `useVoiceAnswer`, `ConsentPrompt` and `ConsentStatus` in `VoiceControls`, and the wiring in `InterviewChat.tsx`: "Answer by voice" in place of the microphone until the candidate agrees, a withdraw control, hands-free off without the agreement, and the dialog reopened when the server says the agreement is missing. Withdrawing stops future recordings only. The wording is a draft (open item 45).
 - 2026-12-15: Task 11 added the delivery card to the feedback screen: `deliveryFormat.ts` (checks the report and writes the sentences), `DeliveryCard.tsx` (pace, filler words, long pauses, and a by-answer list) and its place in `InterviewFeedback.tsx`, with the first tests of that page. Neutral wording, "at least" for fillers, not part of the score, and nothing for recruiters.
 - 2026-12-15: Task 10 added delivery metrics: `delivery_metrics.py` (pace, filler words and long pauses from Whisper word times), `DeliveryStore` (numbers only, in Redis for 2 hours), `delivery_report.py`, `clip_id` from `/transcribe`, `voice_clips` on `/respond`, the `InterviewSession.delivery` column (migration `7a3d9f2b6c18`), `delivery` in `/feedback`, the "spoken" note for the evaluator (content only, no timing), and on the frontend `clip_id` through `useVoiceAnswer` and `InterviewChat` and the new types in `api.ts`. The feedback card is Task 11.
 - 2026-12-02: Task 9 added hands-free answers and voice-activity detection: `voiceActivity.ts` (the rules), `useAudioLevel.ts` (Web Audio measuring and the volume meter), the `stream` and new constraints in `useVoiceRecorder`, the `handsFree` option in `useVoiceAnswer`, the "Hands-free answers" switch and meter in `VoiceControls`, `voice.handsFree` in `useVoiceSettings`, and the wiring in `InterviewChat.tsx` (the microphone opens 300 ms after a question has been read, only for the waiting question, and never sends by itself). No backend change. A hands-free recording uses about 2 s more Whisper quota per answer. Task 12 must gate the auto-open.
