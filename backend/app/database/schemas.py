@@ -6,7 +6,6 @@ import uuid
 
 from pydantic import BaseModel, EmailStr, Field, field_validator
 
-
 # ═════════════════════════════════════════════════════════════════════════════
 # AUTH
 # ═════════════════════════════════════════════════════════════════════════════
@@ -403,11 +402,33 @@ class VoiceErrorResponse(BaseModel):
     detail: VoiceErrorDetail
 
 
+class VoiceConsentStatus(BaseModel):
+    """Where this candidate's agreement to record their voice stands (Task 12)."""
+
+    # True only for an agreement to the text in force now.
+    given: bool
+    # The version of the consent text in force now. POST /voice/consent must send the
+    # version the candidate was shown.
+    version: str
+    # When the agreement was given (UTC, ISO 8601, ending in Z); null when not given.
+    accepted_at: Optional[str] = None
+    # True when the candidate agreed to an older text, so the app asks again and can
+    # say that the text has changed.
+    outdated: bool = False
+
+
+class VoiceConsentRequest(BaseModel):
+    """POST /voice/consent: agree to the text of this version."""
+
+    version: str = Field(min_length=1, max_length=64)
+
+
 class VoiceConfigResponse(BaseModel):
     """GET /voice/config: what the app needs to know before it uses voice.
 
-    Only settings that the browser must follow. Nothing here is secret, and nothing
-    depends on the user: no keys, no quota numbers, no counters.
+    The settings that the browser must follow, and where this candidate's consent
+    stands. Nothing here is secret: no keys, no quota numbers, no counters. `consent` is
+    the only part that depends on the user.
     """
 
     # False when the server switched voice off (VOICE_ENABLED): the app hides the
@@ -418,6 +439,9 @@ class VoiceConfigResponse(BaseModel):
     tts_provider: Literal["browser", "orpheus"]
     # The longest recording /transcribe accepts, so the recorder stops in time.
     max_recording_seconds: int
+    # Whether the candidate has agreed to record their voice. Without it /transcribe
+    # answers 403 consent_required, so the app asks before it shows the microphone.
+    consent: VoiceConsentStatus
 
 
 # ═════════════════════════════════════════════════════════════════════════════

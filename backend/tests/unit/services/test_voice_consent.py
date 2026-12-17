@@ -161,13 +161,9 @@ class Users:
         self.writes: list[tuple] = []
 
 
-@pytest.fixture
-def users():
-    return Users()
-
-
-@pytest.fixture
-def service(users, monkeypatch):
+def memory_consent(users: Users) -> VoiceConsentService:
+    """A real VoiceConsentService whose database methods use `users` instead of
+    Postgres. The route tests use it too."""
     service = VoiceConsentService()
 
     async def read(user_id):
@@ -181,10 +177,29 @@ def service(users, monkeypatch):
         users.rows[user_id] = [at, version]
         return True
 
-    monkeypatch.setattr(service, "_read", read)
-    monkeypatch.setattr(service, "_write", write)
-    monkeypatch.setattr(vc, "_utcnow", lambda: NOW)
+    service._read = read
+    service._write = write
     return service
+
+
+def users_who_agreed(*user_ids) -> Users:
+    """A table in which these users have agreed to the text in force now."""
+    table = Users()
+    table.rows = {
+        uuid.UUID(str(user_id)): [NOW, DEFAULT_CONSENT_VERSION] for user_id in user_ids
+    }
+    return table
+
+
+@pytest.fixture
+def users():
+    return Users()
+
+
+@pytest.fixture
+def service(users, monkeypatch):
+    monkeypatch.setattr(vc, "_utcnow", lambda: NOW)
+    return memory_consent(users)
 
 
 class TestStatus:
