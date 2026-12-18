@@ -15,6 +15,7 @@ import uuid
 
 import pytest
 import pytest_asyncio
+from fastapi import HTTPException
 from httpx import ASGITransport, AsyncClient
 
 from app import main
@@ -412,6 +413,26 @@ class TestAccess:
         response = await speak(client, session_id)
 
         assert response.status_code == 404
+
+    @pytest.mark.parametrize("code", [403, 500, 503])
+    async def test_a_failed_lookup_that_is_not_a_missing_interview_is_passed_on(
+        self, client, session_id, interviews, voice, redis, code
+    ):
+        """Only "not found" gets the voice error body. Any other refusal of the
+        interview service reaches the browser as it is, and nothing is spoken, cached
+        or counted."""
+
+        async def broken(*_args, **_kwargs):
+            raise HTTPException(code, "The interviews are not available.")
+
+        interviews.get_session = broken
+
+        response = await speak(client, session_id)
+
+        assert response.status_code == code
+        assert response.json()["detail"] == "The interviews are not available."
+        assert voice.tts.calls == []
+        assert redis.values == {}
 
     async def test_an_unknown_interview_is_not_found(self, client, voice, redis):
         response = await speak(client, str(uuid.uuid4()))

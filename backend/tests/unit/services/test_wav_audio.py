@@ -10,6 +10,7 @@ import io
 import math
 import random
 import struct
+import sys
 import wave
 from array import array
 
@@ -485,3 +486,39 @@ class TestJoin:
 
         with wave.open(io.BytesIO(joined.to_bytes())) as reader:
             assert reader.getnframes() == len(joined.pcm) // 2
+
+
+# ── Byte order ────────────────────────────────────────────────────────────────
+
+
+class TestByteOrder:
+    """WAV samples are little-endian. A big-endian machine has to swap the bytes of each
+    sample before it reads them, or loud audio would look quiet. The machine here is
+    little-endian, so a big-endian one is pretended."""
+
+    LOUD = (16384, -16384)  # 0x4000 and 0xC000, far above the quiet line
+
+    def test_a_little_endian_machine_reads_the_samples_as_they_are(self, monkeypatch):
+        monkeypatch.setattr(sys, "byteorder", "little")
+
+        assert clip(pcm_of(self.LOUD)).active_share() == 1.0
+
+    def test_a_big_endian_machine_swaps_the_bytes_before_reading(self, monkeypatch):
+        monkeypatch.setattr(sys, "byteorder", "big")
+
+        # The same bytes read the other way round are 0x0040 and 0x00C0: quiet.
+        assert clip(pcm_of(self.LOUD)).active_share() == 0.0
+
+    def test_bytes_that_are_swapped_already_read_as_loud_on_a_big_endian_machine(
+        self, monkeypatch
+    ):
+        monkeypatch.setattr(sys, "byteorder", "big")
+        swapped = array("h", self.LOUD)
+        swapped.byteswap()
+
+        assert clip(swapped.tobytes()).active_share() == 1.0
+
+    def test_has_sound_follows_the_byte_order_too(self, monkeypatch):
+        monkeypatch.setattr(sys, "byteorder", "big")
+
+        assert clip(pcm_of(self.LOUD * 100)).has_sound() is False
