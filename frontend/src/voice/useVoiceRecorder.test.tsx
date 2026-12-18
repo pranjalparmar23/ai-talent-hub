@@ -27,6 +27,7 @@ class FakeRecorder {
   static neverFinishes = false
   static flushDelayMs = 0
   static typeOnlyWhenRunning = false
+  static reportsNoType = false
   static data: () => Blob[] = () => [new Blob([new Uint8Array(1000)])]
 
   static isTypeSupported(type: string) {
@@ -45,14 +46,14 @@ class FakeRecorder {
     public options?: { mimeType?: string },
   ) {
     if (FakeRecorder.throwOnConstruct) throw new Error('cannot record')
-    this.mimeType = FakeRecorder.typeOnlyWhenRunning ? '' : (options?.mimeType ?? FakeRecorder.defaultType)
+    this.mimeType = FakeRecorder.typeOnlyWhenRunning || FakeRecorder.reportsNoType ? '' : (options?.mimeType ?? FakeRecorder.defaultType)
     FakeRecorder.instances.push(this)
   }
 
   start() {
     if (FakeRecorder.throwOnStart) throw new Error('cannot start')
     this.state = 'recording'
-    if (!this.mimeType) this.mimeType = FakeRecorder.defaultType
+    if (!this.mimeType && !FakeRecorder.reportsNoType) this.mimeType = FakeRecorder.defaultType
   }
 
   stop() {
@@ -97,6 +98,7 @@ beforeEach(() => {
   FakeRecorder.neverFinishes = false
   FakeRecorder.flushDelayMs = 0
   FakeRecorder.typeOnlyWhenRunning = false
+  FakeRecorder.reportsNoType = false
   FakeRecorder.data = () => [new Blob([new Uint8Array(1000)])]
   stream = new FakeStream()
   getUserMedia = vi.fn(async () => stream)
@@ -484,6 +486,28 @@ describe('stop', () => {
 
     expect(hook.result.current.error).toBeNull()
     expect(hook.onRecording.mock.calls[0]![0].contentType).toBe('audio/ogg')
+  })
+
+  it('keeps the type it asked for when the recorder never says which one it used', async () => {
+    FakeRecorder.reportsNoType = true
+    const hook = setup()
+    await startRecording(hook)
+    await wait(2000)
+    await stopRecording(hook)
+
+    expect(recorder().mimeType).toBe('')
+    expect(hook.result.current.error).toBeNull()
+    expect(hook.onRecording.mock.calls[0]![0].contentType).toBe('audio/webm;codecs=opus')
+  })
+
+  it('falls back to the type it asked for when the recorder forgets its type after stopping', async () => {
+    const hook = setup()
+    await startRecording(hook)
+    await wait(2000)
+    recorder().mimeType = ''
+    await stopRecording(hook)
+
+    expect(hook.onRecording.mock.calls[0]![0].contentType).toBe('audio/webm;codecs=opus')
   })
 
   it('releases the microphone and the recorder', async () => {

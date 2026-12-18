@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import {
   AxiosError,
   AxiosHeaders,
@@ -2636,5 +2636,127 @@ describe('the note about spoken words that may be wrong', () => {
     act(() => av.options!.onText('Some words.', null))
 
     expect(checkNote()!.className).toContain('text-[#8996AD]')
+  })
+})
+
+// ── An interview that was finished somewhere else (task 14) ────────────────────
+
+describe('sending an answer to an interview that is already finished', () => {
+  const FINISHED = [interviewer(QUESTION_1), candidate('A'), interviewer('Thanks.')]
+
+  it('says so, loads the interview again and shows the way to the feedback', async () => {
+    vi.spyOn(candidateAPI, 'respondToInterview').mockImplementation(async () => {
+      // the interview ended in another tab while this one was open
+      vi.mocked(candidateAPI.getInterviewSession).mockResolvedValue(
+        ok(session({ session_complete: true, messages: FINISHED })),
+      )
+      throw refused(409, 'interview_complete')
+    })
+    await open({ config: 'fails' })
+    type('A late answer.')
+
+    fireEvent.click(send())
+
+    expect(await screen.findByRole('button', { name: /See my feedback/ })).toBeTruthy()
+    expect(screen.queryByPlaceholderText(/Type your answer/)).toBeNull()
+    expect(toast.error).toHaveBeenCalledTimes(1)
+    expect(toast.error).toHaveBeenCalledWith('This interview is already finished')
+    expect(candidateAPI.getInterviewSession).toHaveBeenCalledTimes(2)
+  })
+
+  it('does not load the interview again for another kind of refusal', async () => {
+    vi.spyOn(candidateAPI, 'respondToInterview').mockRejectedValue(refused(400, 'bad_request'))
+    await open({ config: 'fails' })
+    type('My answer')
+
+    fireEvent.click(send())
+
+    await waitFor(() => expect(toast.error).toHaveBeenCalled())
+    expect(toast.error).not.toHaveBeenCalledWith('This interview is already finished')
+    expect(candidateAPI.getInterviewSession).toHaveBeenCalledTimes(1)
+    expect(box().value).toBe('My answer')
+  })
+})
+
+// ── What the first question was based on (task 14) ─────────────────────────────
+
+describe('the pages behind the first question', () => {
+  const PAGE = {
+    title: 'How containers work',
+    url: 'https://docs.example.com/containers',
+    licence: 'CC BY 4.0',
+    attribution: '',
+  }
+
+  it('lists them under the first question, each with its link and credit line', async () => {
+    await open({ config: 'fails', session: { sources: [PAGE] } })
+
+    const list = screen.getByRole('region', { name: 'Based on' })
+    const link = within(list).getByRole('link', { name: 'How containers work' })
+    expect(link.getAttribute('href')).toBe('https://docs.example.com/containers')
+    expect(link.getAttribute('target')).toBe('_blank')
+    expect(link.getAttribute('rel')).toContain('noopener')
+    expect(within(list).getByText('docs.example.com')).toBeTruthy()
+    expect(within(list).getByText('Licence: CC BY 4.0')).toBeTruthy()
+  })
+
+  it('shows the notice that the question is not based on a reviewed page', async () => {
+    await open({ config: 'fails', session: { notice: 'This question is not based on a reviewed source.' } })
+
+    const note = screen.getByRole('note')
+    expect(note.textContent).toContain('This question is not based on a reviewed source.')
+    expect(screen.queryByRole('region', { name: 'Based on' })).toBeNull()
+  })
+
+  it('shows them under the first question only', async () => {
+    const respond = vi.spyOn(candidateAPI, 'respondToInterview').mockResolvedValue(reply())
+    await open({ config: 'fails', session: { sources: [PAGE], notice: 'A note.' } })
+    type('My answer')
+
+    fireEvent.click(send())
+    await screen.findByText(QUESTION_2)
+
+    expect(respond).toHaveBeenCalled()
+    expect(screen.getAllByRole('region', { name: 'Based on' })).toHaveLength(1)
+    expect(screen.getAllByRole('note')).toHaveLength(1)
+  })
+
+  it('shows nothing when the interview has neither pages nor a notice', async () => {
+    await open({ config: 'fails' })
+
+    expect(screen.queryByRole('region', { name: 'Based on' })).toBeNull()
+    expect(screen.queryByRole('note')).toBeNull()
+  })
+
+  it('shows a page whose address is not safe as plain text', async () => {
+    await open({
+      config: 'fails',
+      session: { sources: [{ ...PAGE, url: 'javascript:alert(1)' }] },
+    })
+
+    const list = screen.getByRole('region', { name: 'Based on' })
+    expect(within(list).getByText('How containers work')).toBeTruthy()
+    expect(within(list).queryByRole('link')).toBeNull()
+  })
+})
+
+// ── An address with no interview in it (task 14) ───────────────────────────────
+
+describe('an address with no interview number', () => {
+  it('asks for nothing and keeps showing the loading page', async () => {
+    const getSession = vi.spyOn(candidateAPI, 'getInterviewSession')
+    vi.spyOn(candidateAPI, 'getVoiceConfig').mockResolvedValue(ok(ON))
+
+    render(
+      <MemoryRouter initialEntries={['/candidate/interview-without-number']} future={ROUTER_FUTURE}>
+        <Routes>
+          <Route path="/candidate/interview-without-number" element={<InterviewChat />} />
+        </Routes>
+      </MemoryRouter>,
+    )
+    await act(async () => {})
+
+    expect(getSession).not.toHaveBeenCalled()
+    expect(screen.queryByPlaceholderText(/Type your answer/)).toBeNull()
   })
 })

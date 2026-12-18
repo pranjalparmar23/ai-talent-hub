@@ -1714,3 +1714,66 @@ describe('privacy and housekeeping', () => {
     expect(result.current.stop).toBe(stop)
   })
 })
+// ── Browsers that refuse (task 14) ─────────────────────────────────────────────
+
+describe('a browser that throws when the voice or the player is touched', () => {
+  it('counts as having no browser voice when reading speechSynthesis throws', () => {
+    Object.defineProperty(window, 'speechSynthesis', {
+      get() {
+        throw new Error('blocked by a privacy setting')
+      },
+      configurable: true,
+    })
+
+    expect(setup({ provider: 'browser' }).result.current.supported).toBe(false)
+  })
+
+  it('still plays the server voice when reading speechSynthesis throws', async () => {
+    Object.defineProperty(window, 'speechSynthesis', {
+      get() {
+        throw new Error('blocked by a privacy setting')
+      },
+      configurable: true,
+    })
+    const { result } = setup(orpheus)
+
+    expect(result.current.supported).toBe(true)
+    await speak(result, { text: QUESTION, fetchClip: quickClip() })
+
+    expect(FakeAudio.all).toHaveLength(1)
+    expect(FakeAudio.all[0].playCalls).toBe(1)
+    expect(result.current.error).toBeNull()
+  })
+
+  it('says it cannot speak, and ends, when reading speechSynthesis throws', async () => {
+    Object.defineProperty(window, 'speechSynthesis', {
+      get() {
+        throw new Error('blocked by a privacy setting')
+      },
+      configurable: true,
+    })
+    const { result } = setup({ provider: 'browser' })
+
+    const { done } = await speak(result, { text: QUESTION })
+
+    await expect(done).resolves.toBeUndefined()
+    expect(result.current.error).toBe('unsupported')
+    expect(result.current.status).toBe('idle')
+  })
+
+  it('still stops and releases a clip when the player throws on pause()', async () => {
+    vi.spyOn(FakeAudio.prototype, 'pause').mockImplementation(() => {
+      throw new Error('nothing is playing')
+    })
+    const { result } = setup(orpheus)
+    const { done } = await speak(result, { text: QUESTION, fetchClip: quickClip() })
+
+    act(() => result.current.stop())
+
+    await expect(done).resolves.toBeUndefined()
+    expect(result.current.status).toBe('idle')
+    expect(liveUrls.size).toBe(0)
+    expect(FakeAudio.all[0].onended).toBeNull()
+    expect(FakeAudio.all[0].onerror).toBeNull()
+  })
+})

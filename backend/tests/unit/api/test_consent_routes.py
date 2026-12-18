@@ -15,6 +15,7 @@ from pathlib import Path
 
 import pytest
 import pytest_asyncio
+from fastapi import HTTPException
 from httpx import ASGITransport, AsyncClient
 
 from app.main import app
@@ -394,6 +395,43 @@ class TestWithdrawConsent:
 
         assert (await client.delete(CONSENT)).status_code == 401
         assert users.rows[ME][0] is not None
+
+
+class TestOtherRefusalsOfTheConsentService:
+    """The route turns "wording changed" and "no such user" into voice errors and passes
+    on anything else the service refuses with."""
+
+    @pytest.mark.parametrize("code", [400, 403, 500])
+    async def test_agreeing_passes_on_another_refusal_as_it_is(
+        self, client, consent, users, code
+    ):
+        async def broken(*_args, **_kwargs):
+            raise HTTPException(code, "The agreement cannot be saved.")
+
+        consent.give = broken
+
+        response = await client.post(CONSENT, json={"version": DEFAULT_CONSENT_VERSION})
+
+        assert response.status_code == code
+        assert response.json()["detail"] == "The agreement cannot be saved."
+        assert users.rows[ME] == [None, None]
+
+    @pytest.mark.parametrize("code", [400, 403, 500])
+    async def test_withdrawing_passes_on_another_refusal_as_it_is(
+        self, client, consent, users, code
+    ):
+        await agree(client)
+
+        async def broken(*_args, **_kwargs):
+            raise HTTPException(code, "The agreement cannot be removed.")
+
+        consent.withdraw = broken
+
+        response = await client.delete(CONSENT)
+
+        assert response.status_code == code
+        assert response.json()["detail"] == "The agreement cannot be removed."
+        assert users.rows[ME][0] is not None  # still agreed: nothing was changed
 
 
 # ── The check in /transcribe ──────────────────────────────────────────────────

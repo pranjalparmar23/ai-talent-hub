@@ -881,3 +881,33 @@ class TestDecision:
         assert decision.http_status == status
         assert decision.message
         assert "type" in decision.message.lower()
+
+
+class TestTheDefaultClient:
+    """With no client given, the one shared client of the app is used. It is looked up on
+    first use, so importing this module never opens a connection."""
+
+    def test_the_apps_shared_client_is_used_when_none_was_given(self, monkeypatch):
+        shared = object()
+        monkeypatch.setattr("app.database.redis.redis_client", shared)
+
+        assert VoiceQuotaService().client is shared
+
+    def test_it_is_looked_up_once_and_kept(self, monkeypatch):
+        first, second = object(), object()
+        monkeypatch.setattr("app.database.redis.redis_client", first)
+        service = VoiceQuotaService()
+        assert service.client is first
+
+        monkeypatch.setattr("app.database.redis.redis_client", second)
+
+        assert service.client is first
+
+    def test_a_client_that_was_given_is_not_replaced(self, monkeypatch):
+        shared, given = object(), object()
+        monkeypatch.setattr("app.database.redis.redis_client", shared)
+        service = VoiceQuotaService()
+
+        service.client = given
+
+        assert service.client is given

@@ -416,6 +416,21 @@ describe('pickVoice', () => {
     expect(pickVoice([voice('Amélie', 'fr-FR'), voice('Anna', 'de-DE')])).toBeNull()
   })
 
+  it('uses an English voice that has no name', () => {
+    // a browser may leave out what the type calls required
+    const unnamed = { lang: 'en-US', default: false, localService: true } as unknown as VoiceLike
+
+    expect(pickVoice([unnamed])).toBe(unnamed)
+  })
+
+  it('skips a voice that has no language', () => {
+    const unspoken = { name: 'Alex', default: true, localService: true } as unknown as VoiceLike
+    const gb = voice('Daniel', 'en-GB')
+
+    expect(pickVoice([unspoken])).toBeNull()
+    expect(pickVoice([unspoken, gb])).toBe(gb)
+  })
+
   it('prefers en-US to another English', () => {
     const gb = voice('Daniel', 'en-GB')
     const us = voice('Alex', 'en-US')

@@ -627,6 +627,25 @@ class TestAccess:
         assert voice.speech.calls == []
         assert redis.values == {}
 
+    @pytest.mark.parametrize("code", [403, 500, 503])
+    async def test_a_failed_lookup_that_is_not_a_missing_interview_is_passed_on(
+        self, client, session_id, interviews, voice, redis, code
+    ):
+        """Only "not found" gets the voice error body. Any other refusal of the interview
+        service reaches the browser as it is, and nothing is read, sent or counted."""
+
+        async def broken(*_args, **_kwargs):
+            raise HTTPException(code, "The interviews are not available.")
+
+        interviews.get_session = broken
+
+        response = await send(client, session_id)
+
+        assert response.status_code == code
+        assert response.json()["detail"] == "The interviews are not available."
+        assert voice.speech.calls == []
+        assert redis.values == {}
+
     async def test_the_last_open_question_can_still_be_answered(
         self, client, session_id
     ):

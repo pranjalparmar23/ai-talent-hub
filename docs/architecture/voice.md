@@ -364,7 +364,7 @@ rec.cancel()  // throws the recording away; nothing is delivered
 
 **Not in this task.** Voice-activity detection and a volume meter (Task 9), browser speech recognition (not used, see Privacy), sending the recording and showing the controls (Task 8).
 
-**Tests.** `recorderSupport.test.ts` (111 tests, plain Node) and `useVoiceRecorder.test.tsx` (72 tests) use a fake `MediaRecorder`, a fake microphone and fake timers, so no real microphone is involved. Hook tests run in jsdom, chosen per file with a `// @vitest-environment jsdom` comment, so the other tests stay in Node. A file with JSX must be `.tsx`. Run `npm test` in `frontend/`. CI runs only `tsc --noEmit` and ESLint on the frontend, not the tests (open items).
+**Tests.** `recorderSupport.test.ts` (111 tests, plain Node) and `useVoiceRecorder.test.tsx` (88 tests) use a fake `MediaRecorder`, a fake microphone and fake timers, so no real microphone is involved. Hook tests run in jsdom, chosen per file with a `// @vitest-environment jsdom` comment, so the other tests stay in Node. A file with JSX must be `.tsx`. Run `npm test` in `frontend/`. CI runs it too (Task 14).
 
 **Manual check** (after Task 8 adds the button): allow the microphone, record 5 s, stop, and confirm that the recording light goes off at once. Block the microphone in the browser's site settings and confirm the `permission_denied` message. To see which formats a browser records, run this in its console:
 
@@ -771,6 +771,63 @@ Disabled controls are exempt from the rule and are not measured.
 14. Turn on Reduce motion in macOS System Settings (Accessibility, Display). Spinners stand still, the progress bar and the score bars jump, new messages scroll with a jump.
 15. In the browser's device mode, or on a phone, every control is easy to hit and the Listen icon does not sit under a neighbour.
 
+## Tests (Task 14)
+
+Task 14 added no feature. It checked that every scenario of the tracker row (success, timeout, 413, bad format, not signed in, someone else's interview) has a test on both sides, filled the gaps, and put the frontend tests into CI.
+
+### Where the scenarios are tested
+
+| Scenario | `/transcribe` (`test_transcribe_routes.py`) | `/speak` (`test_speak_routes.py`) | Speech to text (`test_speech_service.py`) | Text to speech (`test_tts_service.py`) |
+|---|---|---|---|---|
+| Success | `TestSuccess`, `TestDeliveryEndToEnd` | `TestSuccess`, `TestTextSource` | `TestTranscribe`, `TestWords` | `TestSynthesize` |
+| Groq timeout or network failure | `TestErrors::test_groq_problems_are_503_and_not_charged` (a timeout is `unavailable` in the service) | `TestErrors::test_other_errors_keep_their_status_and_code`: each service error keeps its status and code, nothing charged | `TestGroqErrors::test_timeout`, `test_network_error` | `TestErrors::test_a_timeout_is_unavailable`, `test_a_network_failure_is_unavailable` |
+| 413, too big | `TestBody`: at the limit, one byte over, announced too big and never read, no length and stopped while streaming | `TestErrors::test_a_question_that_is_too_long_to_read_aloud`: 413 `text_rejected`, Groq not called | `TestRefusedLocally`: too large, exactly at the limit | `TestPrepare`: over the limit is 413, exactly at the limit is accepted, measured after cleaning |
+| Bad format | `TestBody::test_a_format_the_speech_service_rejects_is_reported_and_not_charged`, missing content type | Not applicable: the body is text | `TestRefusedLocally::test_unsupported_types`, `test_a_missing_content_type` | `TestErrors::test_chunks_in_different_formats_cannot_be_joined` |
+| Not signed in | `TestAccess::test_it_needs_a_signed_in_user` | `TestAccess::test_it_needs_a_signed_in_user` | Not applicable | Not applicable |
+| Someone else's or an unknown interview | `TestAccess`: not found, invalid id, finished | `TestAccess`: not found, invalid id, finished, and a clip cannot be fetched by guessing | Not applicable | Not applicable |
+| A failed lookup that is not "not found" | 403, 500 and 503 reach the browser unchanged (added in Task 14) | The same (added in Task 14) | Not applicable | Not applicable |
+| Groq 429 | 429 with its wait, nothing charged, later calls wait without reaching Groq | A cool-down starts | `TestGroqErrors::test_429_*` | `TestErrors::test_a_rate_limit_*` |
+| Voice switched off, Redis down | 503, and fails closed | 503 | Not applicable | Not applicable |
+| No agreement to be recorded | 403 `consent_required` (`test_consent_routes.py`, Task 12) | Not applicable | Not applicable | Not applicable |
+
+### What was added in Task 14
+
+- **Backend** (tests only): a refusal of the interview lookup that is not "not found" reaches the browser unchanged on `/transcribe` and `/speak`; the same for the consent service on `POST` and `DELETE /voice/consent`; the default Redis client of `DeliveryStore`, `ClipCache` and `VoiceQuotaService`; the byte order of `wav_audio`.
+- **Frontend** (tests only): an answer sent to a finished interview (409) reloads it; the pages and notice behind the first question; the words and colours of the overall score at every edge; `Sources.tsx` (new test file); a browser that throws when the voice or the player is touched; voices with no name or language; a recorder that never reports its type; Tab in the consent dialog with nothing to focus.
+
+### Size and coverage
+
+| Part | Tests | Measured |
+|---|---|---|
+| Backend voice tests (14 files: `/transcribe`, `/speak`, `/voice/config`, consent, speech, speak, voice, consent, quota, cache, delivery store, metrics and report, `wav_audio`) | 1,389 | All 10 voice services at 100% of lines (`speech_service`, `tts_service`, `voice_service`, `voice_consent`, `voice_quota_service`, `voice_cache`, `delivery_store`, `delivery_metrics`, `delivery_report`, `wav_audio`). In `candidate_routes.py` every voice route is covered; the uncovered lines are the resume, job description and ATS routes |
+| Frontend `src/voice` (13 files) | 1,195 | 100% of statements and 98.8% of branches (838 of 848) |
+| Frontend, whole suite (24 files) | 1,902 | `InterviewChat.tsx` 99.8% of lines, `InterviewFeedback.tsx`, `DeliveryCard.tsx`, `deliveryFormat.ts` and `Sources.tsx` 100% |
+
+Counts and coverage are from 2026-12-18. The frontend coverage was measured with `@vitest/coverage-v8` installed with `--no-save`, because the package is not in `package.json` (open item 59). To repeat it:
+
+```
+cd frontend
+npm i --no-save @vitest/coverage-v8@2.1.9
+npx vitest run --coverage --coverage.provider=v8 --coverage.include='src/voice/**' --coverage.reporter=text
+```
+
+The backend runs with `--cov=app` already (`pytest.ini`).
+
+### How the new tests were checked
+
+Each new test was run against a broken copy of the source (for example: always answering "not found", removing the byte swap, always replacing the Redis client, moving a score edge, removing a `try` and `catch`, always drawing a link). A test that still passed against the broken copy was not testing anything; one such test was made stricter. The broken copies are not kept.
+
+### What is not tested, on purpose
+
+- **12 branches** that cannot be reached from the screen or in a browser: a fallback after `split()` that always has a first item (`recorderSupport.ts`, twice in `speechSupport.ts`), a "released" check in a timer that is stopped on release (`useAudioLevel.ts`), a page with no `window` (`useSpeech.ts`, `useVoiceRecorder.ts`), the missing outcome after a clip (`useSpeech.ts`), a consent answer with no settings loaded (`useVoiceSettings.ts`), the fallback after the "unknown" message (`voiceMessages.ts`), a dialog with no element (`ConsentDialog.tsx`), and a Listen click or an answer with no interview loaded (`InterviewChat.tsx`). Forcing them would test the test, not the code.
+- **The screens outside voice**: `AnalysisView`, `Dashboard`, `InterviewSetup`, `ResumeUpload` and `PrivateRoute` have no tests (open item 58).
+- **Real browsers, microphones, voices and screen readers**: Task 15 and the manual checks.
+- **Real Groq**: open items 1, 4 and 18.
+
+### In CI
+
+The frontend job now runs `npm test` after the type check and ESLint. The backend job is unchanged (`pytest tests/unit/` with `--cov-fail-under=60`). The frontend has no coverage limit in CI.
+
 ## Privacy
 
 - Consent is asked before the first recording (Task 12, see the section above). The server refuses `/transcribe` without it, and the screen shows "Answer by voice" instead of the microphone until it is given. The agreement (a time and a wording version) is the only new thing kept on the account; it is cleared when the candidate withdraws.
@@ -801,7 +858,8 @@ Disabled controls are exempt from the rule and are not measured.
 | 11 | Feedback card — **done** | Shows the `delivery` report that `/feedback` returns, on the feedback screen |
 | 12 | Privacy and consent — **done** | Agreement kept on the account and tied to a wording version; `/transcribe` refuses without it; the screen asks first and hands-free waits for it |
 | 13 | Accessibility and language — **done** | WCAG 2.2 AA on the interview screen, consent dialog and feedback page; English only said on the screen; a note when spoken words may be wrong; a manual screen reader and keyboard check |
-| 14–15 | Unit tests, cross-browser QA | — |
+| 14 | Unit tests — **done** | The scenarios in "Tests (Task 14)" below; `npm test` now runs in CI |
+| 15 | Cross-browser QA | — |
 | 16 | Voice evaluation set (word error rate, latency, LangSmith) | Uses the same measuring approach as the script |
 | 17 | Streaming over WebSocket | Out of scope |
 
@@ -858,7 +916,7 @@ Each full run spends about 550 of the 3,600 daily Orpheus tokens, so do not run 
 12. **Real microphones.** The hook is tested with fakes only. Check it with a real microphone as soon as Task 8 adds the button, then in Chrome, Firefox, Safari and Edge in Task 15: the format that each browser really records, the size of a 120 s recording (expected to be well under the 10 MiB limit, not measured), that the recording light goes off, and what each browser does when the microphone is blocked.
 13. **Maximum length on the client — done in Task 8.** `useVoiceRecorder` uses 120 s unless told otherwise. `GET …/voice/config` (Task 7) now gives the server's `VOICE_MAX_RECORDING_SECONDS`; **Task 8 must pass it to `useVoiceRecorder`** (and hide the microphone when it is 0), or the server answers `too_long` after a change. *Resolved:* the screen passes `max_recording_seconds` to the recorder and hides the microphone when it is 0 or voice is off.
 14. **Secure context.** The microphone works only on https or localhost. Opening the dev server by its network address (for example from a phone on the same Wi-Fi) shows `unsupported`. Use localhost, or serve https.
-15. **Frontend tests in CI.** The frontend job runs `tsc --noEmit` and ESLint but not `npm test`. Add it once the voice hooks have more tests (the frontend suite now has about 1,840 tests, about 1,200 of them in `src/voice`).
+15. **Frontend tests in CI.** The frontend job ran `tsc --noEmit` and ESLint but not `npm test`. *Resolved in Task 14:* the job now runs `npm test` after them (1,902 tests in 24 files, about 40 s). The job is still named "Frontend — Type Check & Lint", kept so that a branch rule that waits for it by name does not break.
 16. **Real browser voices.** `useSpeech` is tested with fakes only. Check in Chrome, Firefox, Safari and Edge (Task 8 for a first look, Task 15 for all): which voice `pickVoice` chooses on each system (macOS, Windows, Android, iOS), whether Chrome really stops a long utterance after about 15 s (the 160-character pieces are meant to keep clear of it), whether the 8 s start and the 0.4 s per character watch times are right for slow network voices, and what a browser does when two pages speak at once.
 17. **Autoplay.** Which browsers refuse the browser voice, or a clip whose `play()` comes after the network wait, before any click. The hook only reports `blocked`; whether the Play button appears at the right moment is checked in Task 8. *Task 8:* the screen shows the notice with a Play button when `blocked` is set, and reads a waiting question once on opening; check in each browser (Task 15) that the Play button appears when the browser refuses.
 18. **Orpheus in the app.** The Orpheus path of `useSpeech` needs one real `/speak` run (open item 1, with `VOICE_TTS_PROVIDER=orpheus`). Check that a clip plays, that a second reading makes no request, and how often the 15 s wait is hit: a question of three chunks may take about 4 s, but the real latency under load is not measured.
@@ -901,6 +959,10 @@ Each full run spends about 550 of the 3,600 daily Orpheus tokens, so do not run 
 54. **Contrast is measured on the classes, not the finished page.** The test reads colours out of the source and blends the opacity it can see. A colour that comes from a parent, a gradient, an image or the browser's own styles (the focus colour of a native control, a dark mode) is not seen. New colours written as `text-[#...]` or `bg-[#...]` are; named Tailwind colours are not (none is used in these files now).
 55. **Zoom and small screens are not tested.** The 200% and 400% checks (WCAG reflow) are manual. It is not known whether the interview header (Leave, the title, End & get feedback, with 32 px of padding each side) fits a 320 px window.
 56. **The pages outside the three are not covered.** Login, registration, the dashboards and the recruiter screens have not had this pass. They use the same colours, so the contrast is likely close, but the focus rings, headings and titles have not been added there.
+57. **Twelve branches are untested on purpose.** They cannot be reached from the screen or in a browser (list in "Tests (Task 14)"). If one of them ever can be, that is a bug in the code around it, and a test belongs there then.
+58. **The screens outside voice have no tests.** `AnalysisView`, `Dashboard`, `InterviewSetup`, `ResumeUpload` and `PrivateRoute` are at 0% in the frontend, and the resume, job description and ATS routes of `candidate_routes.py` have gaps. They are older than Phase 8 and were not part of this task.
+59. **The coverage tool is not in the project.** The frontend numbers were measured with `@vitest/coverage-v8` installed with `--no-save`, so the figures in this page are not repeated by a plain `npm test`. Adding the package to `devDependencies`, and a coverage limit to CI, is a small change that waits for a decision (a limit that is too high makes every later change fail for the wrong reason).
+60. **The backend counts were measured outside the project's own machine.** Four route tests (the OpenAPI "registered once" checks and one bad-token check) cannot run in the stand-in app used for the measurement, so run `cd backend && pytest tests/unit --no-cov -q` for the numbers that count.
 
 ## Sources (read 2026-11-25)
 
@@ -911,6 +973,7 @@ Each full run spends about 550 of the 3,600 daily Orpheus tokens, so do not run 
 
 ## Changelog
 
+- 2026-12-18: Task 14 checked and filled the unit tests, in three steps, with no change to the code of the app. Backend: 25 tests for the refusals of the interview lookup and the consent service that must reach the browser unchanged, the default Redis client of three services, and the byte order of `wav_audio`. Frontend: about 60 tests for a finished interview (409), the pages behind the first question, the verdict and colours of the score, `Sources.tsx` (new test file), a browser that throws, and a few small branches of the voice hooks; the suite goes from 1,842 to 1,902 tests. The frontend job of CI now runs `npm test` (open item 15 resolved). A "Tests (Task 14)" section lists where each scenario of the tracker is tested and what is left untested (open items 57 to 60).
 - 2026-12-17: Task 13 added accessibility and language (WCAG 2.2 AA for the interview screen, the consent dialog and the feedback page with its delivery card), in five steps. Shared pieces `a11y.ts`, `useDocumentTitle.ts` and `contrast.ts`. Focus rings and 44 px targets on every control, reduced motion (spinners, progress and score bars, smooth scrolling), a steady row of switches, a name and description for the answer box, one live region for each new question and for spoken words, a progress bar role, headings, a main landmark, page titles and focus on the heading when the feedback appears, a description of the radar chart, and four colours changed to reach 4.5 : 1 (three faint greys and the edge of the answer box). The screen says "Voice understands English only." beside the microphone, and "Voice can mishear…" under the answer box while it holds spoken words. A manual check with the keyboard, VoiceOver, zoom and reduced motion was added. No backend or API change, and no new consent version. Open items 31 and 32 are resolved and 37, 44 and 50 updated; 52 to 56 are new.
 - 2026-11-25: First version. Free-tier voice stack chosen.
 - 2026-11-25: Measured numbers added. Orpheus costs one token per character, and half its clips were nearly silent; the Orpheus terms must be accepted in the Groq console before first use (done for this organisation).
