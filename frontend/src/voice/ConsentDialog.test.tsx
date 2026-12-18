@@ -505,6 +505,29 @@ describe('ConsentDialog: focus', () => {
     expect(fireEvent.keyDown(agreeButton(), { key: 'Tab', shiftKey: true })).toBe(true)
   })
 
+  it('keeps Tab inside the dialog when nothing in it can take the focus', () => {
+    open()
+    for (const button of dialog().querySelectorAll('button')) button.disabled = true
+
+    expect(fireEvent.keyDown(dialog(), { key: 'Tab' })).toBe(false)
+    expect(fireEvent.keyDown(dialog(), { key: 'Tab', shiftKey: true })).toBe(false)
+  })
+
+  it('leaves the focus alone on closing when what had it before was not an HTML element', () => {
+    const picture = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+    picture.setAttribute('tabindex', '0')
+    document.body.appendChild(picture)
+    picture.focus()
+    expect(document.activeElement).toBe(picture)
+    const { unmount } = open()
+    expect(document.activeElement).toBe(dialog())
+
+    expect(() => unmount()).not.toThrow()
+
+    expect(document.activeElement).not.toBe(picture)
+    picture.remove()
+  })
+
   it('pulls focus back when it moves to the page behind', () => {
     const outside = opener()
     open()

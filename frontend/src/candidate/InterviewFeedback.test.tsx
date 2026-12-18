@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import type { AxiosResponse } from 'axios'
 import toast from 'react-hot-toast'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
@@ -458,5 +458,83 @@ describe('the chart and the bars for a screen reader and for less motion', () =>
 
     expect(bars).toHaveLength(4)
     for (const bar of bars) expect(classesOf(bar)).toContain('motion-reduce:transition-none')
+  })
+})
+
+// ── The words and colour for a score (task 14) ─────────────────────────────────
+
+const MINT = 'rgb(124, 255, 196)'
+const AMBER = 'rgb(255, 200, 87)'
+const RED = 'rgb(255, 122, 122)'
+
+describe('what the overall score is called, and its colour', () => {
+  it.each([
+    [10, 'Offer-ready performance', MINT],
+    [8.5, 'Offer-ready performance', MINT],
+    [8.4, 'Strong — a few things to sharpen', MINT],
+    [7.5, 'Strong — a few things to sharpen', MINT],
+    [7, 'Strong — a few things to sharpen', AMBER],
+    [6.9, 'Promising, with clear room to grow', AMBER],
+    [5, 'Promising, with clear room to grow', AMBER],
+    [4.9, 'Needs focused practice', RED],
+    [0, 'Needs focused practice', RED],
+  ])('a score of %s is called "%s" and shown in %s', async (score, words, colour) => {
+    await open(feedback({ overall_score: score }))
+
+    const line = await screen.findByText(words)
+
+    expect((line as HTMLElement).style.color).toBe(colour)
+  })
+
+  it('colours each score bar by its own number', async () => {
+    const { container } = await open(
+      feedback({
+        scores: { communication: 9, technical_knowledge: 6, problem_solving: 3, confidence: 7.5 },
+      }),
+    )
+    await screen.findByText('Overall score')
+
+    const bars = [...container.querySelectorAll<HTMLElement>('.transition-all')]
+
+    expect(bars.map((bar) => bar.style.background)).toEqual([MINT, AMBER, RED, MINT])
+    expect(bars.map((bar) => bar.style.width)).toEqual(['90%', '60%', '30%', '75%'])
+  })
+})
+
+describe('a review with parts missing', () => {
+  it('shows a score that was not given as zero', async () => {
+    const { container } = await open(
+      feedback({ scores: { communication: 8 } }),
+    )
+    await screen.findByText('Overall score')
+
+    const bars = [...container.querySelectorAll<HTMLElement>('.transition-all')]
+
+    expect(bars).toHaveLength(4)
+    expect(bars.map((bar) => bar.style.width)).toEqual(['80%', '0%', '0%', '0%'])
+    expect(bars[1]!.style.background).toBe(RED)
+  })
+
+  it('says so when there are no strengths and no improvements', async () => {
+    await open(feedback({ strengths: [], improvements: [] }))
+
+    expect(await screen.findByText('No standout strengths were identified.')).toBeTruthy()
+    expect(screen.getByText('No specific improvements were identified.')).toBeTruthy()
+  })
+
+  it('does not ask for a review when the address has no interview number', async () => {
+    const get = vi.spyOn(candidateAPI, 'getInterviewFeedback')
+
+    render(
+      <MemoryRouter initialEntries={['/candidate/feedback-without-number']} future={ROUTER_FUTURE}>
+        <Routes>
+          <Route path="/candidate/feedback-without-number" element={<InterviewFeedback />} />
+        </Routes>
+      </MemoryRouter>,
+    )
+    await act(async () => {})
+
+    expect(screen.queryByText('Overall score')).toBeNull()
+    expect(get).not.toHaveBeenCalled()
   })
 })
