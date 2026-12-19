@@ -93,7 +93,7 @@ def examples_for(*cases):
     return [build_example(c) for c in cases]
 
 
-def do_sync(client, examples, name="ai-talent-hub-retrieval-v1"):
+def do_sync(client, examples, name="air-mipp-retrieval-v1"):
     return sync(client, name, examples, description="d", metadata={"area": "retrieval"})
 
 
@@ -101,8 +101,8 @@ def do_sync(client, examples, name="ai-talent-hub-retrieval-v1"):
 
 
 def test_dataset_name():
-    assert dataset_name("retrieval", 1) == "ai-talent-hub-retrieval-v1"
-    assert dataset_name("roadmap", 12) == "ai-talent-hub-roadmap-v12"
+    assert dataset_name("retrieval", 1) == "air-mipp-retrieval-v1"
+    assert dataset_name("roadmap", 12) == "air-mipp-roadmap-v12"
 
 
 def test_version_of():
@@ -219,10 +219,10 @@ def test_a_new_dataset_is_created_with_every_example():
     assert result.created == ["ret-001", "ret-002"]
     assert result.updated == result.unchanged == result.extra == []
     assert client.calls == [
-        ("create_dataset", "ai-talent-hub-retrieval-v1"),
+        ("create_dataset", "air-mipp-retrieval-v1"),
         ("create_examples", 2),
     ]
-    stored = client.only("ai-talent-hub-retrieval-v1")
+    stored = client.only("air-mipp-retrieval-v1")
     assert {e.metadata["case_id"] for e in stored} == {"ret-001", "ret-002"}
     assert {e.metadata["dataset_split"][0] for e in stored} == {"dev"}
 
@@ -264,7 +264,7 @@ def test_a_changed_label_overwrites_the_example_and_nothing_is_duplicated():
     changed = retrieval_case("ret-001", expected={"relevant_keywords": ["graphs"]})
     result = do_sync(client, examples_for(changed))
     assert result.updated == ["ret-001"] and result.created == []
-    (stored,) = client.only("ai-talent-hub-retrieval-v1")
+    (stored,) = client.only("air-mipp-retrieval-v1")
     assert stored.outputs["relevant_keywords"] == ["graphs"]
 
 
@@ -273,14 +273,14 @@ def test_an_example_that_is_not_in_the_file_is_reported_and_kept():
     do_sync(client, examples_for(retrieval_case("ret-001"), retrieval_case("ret-002")))
     result = do_sync(client, examples_for(retrieval_case("ret-001")))
     assert result.extra == ["ret-002"]
-    assert len(client.only("ai-talent-hub-retrieval-v1")) == 2  # never deleted
+    assert len(client.only("air-mipp-retrieval-v1")) == 2  # never deleted
     assert not any(call[0].startswith("delete") for call in client.calls)
 
 
 def test_an_example_added_by_hand_without_a_case_id_is_ignored():
     client = FakeClient()
     do_sync(client, [])
-    dataset = client.datasets["ai-talent-hub-retrieval-v1"]
+    dataset = client.datasets["air-mipp-retrieval-v1"]
     client.store[dataset.id][uuid.uuid4()] = SimpleNamespace(
         id=uuid.uuid4(), inputs={}, outputs={}, metadata={"note": "by hand"}
     )
@@ -292,7 +292,7 @@ def test_a_case_id_seen_twice_in_langsmith_is_reported():
     client = FakeClient()
     (example,) = examples_for(retrieval_case("ret-001"))
     do_sync(client, [example])
-    dataset = client.datasets["ai-talent-hub-retrieval-v1"]
+    dataset = client.datasets["air-mipp-retrieval-v1"]
     client.store[dataset.id][uuid.uuid4()] = remote_of(example)
     result = do_sync(client, [example])
     assert result.duplicated == ["ret-001"]
@@ -356,15 +356,15 @@ def test_dry_run_needs_no_key_and_no_client(datasets, capsys):
     out = capsys.readouterr().out
     assert code == 0
     assert (
-        "ai-talent-hub-retrieval-v1: would send 2 examples from retrieval.v1.jsonl (dev 1, test 1)"
+        "air-mipp-retrieval-v1: would send 2 examples from retrieval.v1.jsonl (dev 1, test 1)"
         in out
     )
     assert (
-        "ai-talent-hub-roadmap-v1: would send 1 examples from links.v1.jsonl (dev 1, test 0)"
+        "air-mipp-roadmap-v1: would send 1 examples from links.v1.jsonl (dev 1, test 0)"
         in out
     )
     assert (
-        "ai-talent-hub-voice-v1: would send 1 examples from answers.v1.jsonl (dev 1, test 0)"
+        "air-mipp-voice-v1: would send 1 examples from answers.v1.jsonl (dev 1, test 0)"
         in out
     )
 
@@ -391,26 +391,26 @@ def test_a_run_with_a_key_uploads_every_area(datasets, capsys):
     code = run([], client)
     out = capsys.readouterr().out
     assert code == 0
-    assert "ai-talent-hub-retrieval-v1: 2 created, 0 updated, 0 unchanged" in out
-    assert "ai-talent-hub-roadmap-v1: 1 created, 0 updated, 0 unchanged" in out
-    assert "ai-talent-hub-voice-v1: 1 created, 0 updated, 0 unchanged" in out
+    assert "air-mipp-retrieval-v1: 2 created, 0 updated, 0 unchanged" in out
+    assert "air-mipp-roadmap-v1: 1 created, 0 updated, 0 unchanged" in out
+    assert "air-mipp-voice-v1: 1 created, 0 updated, 0 unchanged" in out
     assert set(client.datasets) == {
-        "ai-talent-hub-retrieval-v1",
-        "ai-talent-hub-roadmap-v1",
-        "ai-talent-hub-voice-v1",
+        "air-mipp-retrieval-v1",
+        "air-mipp-roadmap-v1",
+        "air-mipp-voice-v1",
     }
 
 
 def test_one_area_only(datasets, capsys):
     client = FakeClient()
     run(["--area", "roadmap"], client)
-    assert set(client.datasets) == {"ai-talent-hub-roadmap-v1"}
+    assert set(client.datasets) == {"air-mipp-roadmap-v1"}
 
 
 def test_the_dataset_description_names_the_file_and_the_source_of_truth(datasets):
     client = FakeClient()
     run(["--area", "retrieval"], client)
-    dataset = client.datasets["ai-talent-hub-retrieval-v1"]
+    dataset = client.datasets["air-mipp-retrieval-v1"]
     assert "retrieval.v1.jsonl" in dataset.description
     assert "source of truth" in dataset.description
     assert dataset.metadata == {"area": "retrieval", "file": "retrieval.v1.jsonl"}
@@ -490,7 +490,7 @@ def test_the_key_name_is_the_one_the_documentation_gives():
 def test_a_voice_case_is_sent_as_text_and_numbers_never_as_audio(datasets):
     client = FakeClient()
     run(["--area", "voice"], client)
-    dataset = client.datasets["ai-talent-hub-voice-v1"]
+    dataset = client.datasets["air-mipp-voice-v1"]
     (example,) = client.store[dataset.id].values()
     assert example.inputs == {
         "audio": "vce-001.m4a",

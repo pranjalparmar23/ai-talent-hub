@@ -256,7 +256,7 @@ curl -s -X POST "http://localhost:8000/api/candidate/interview/$SID/transcribe" 
   --data-binary @voice_audio_20261125T123407Z_2.wav
 ```
 
-A clip with speech returns the text and `remaining`; a nearly silent clip returns 422 `no_speech`. Counters can be read in Redis with `docker exec ath_redis redis-cli --scan --pattern 'voice:stt:*'`.
+A clip with speech returns the text and `remaining`; a nearly silent clip returns 422 `no_speech`. Counters can be read in Redis with `docker exec air-mipp-redis redis-cli --scan --pattern 'voice:stt:*'`.
 
 ## Speak endpoint (Task 5)
 
@@ -317,7 +317,7 @@ curl -s -D - -X POST "http://localhost:8000/api/candidate/interview/$SID/speak" 
   -H "Authorization: Bearer $TOKEN" -o again.wav        # X-Voice-Cache: hit, no tokens used
 ```
 
-Play `question.wav`; it should be audible and about 7 s long. Counters: `docker exec ath_redis redis-cli --scan --pattern 'voice:tts:*'`.
+Play `question.wav`; it should be audible and about 7 s long. Counters: `docker exec air-mipp-redis redis-cli --scan --pattern 'voice:tts:*'`.
 
 ## Voice recorder (Task 6)
 
@@ -596,7 +596,7 @@ On the screen: a recording adds its id to the list (the oldest is dropped past 1
 1. Record an answer of two or three sentences with a clear "um" in it, and click stop. The words appear in the answer box. In the browser's network tab the `/transcribe` reply has a `clip_id`.
 2. Send the answer. The `/respond` request body has `voice_clips` with that id. Do the same with a typed answer: the body is only `response`.
 3. Finish the interview and open `GET …/feedback` (or the page): `delivery` has `answers_spoken: 1`, and `per_answer[0]` has words, pace, fillers and pauses. A typed-only interview has `delivery: null`.
-4. In Redis, `docker exec ath_redis redis-cli --scan --pattern 'voice:delivery:*'` shows no key once the answer is sent (the clip was taken out), and a recording that was never sent disappears after two hours.
+4. In Redis, `docker exec air-mipp-redis redis-cli --scan --pattern 'voice:delivery:*'` shows no key once the answer is sent (the clip was taken out), and a recording that was never sent disappears after two hours.
 5. Record, empty the answer box, type a new answer and send it: no `voice_clips`.
 
 ## Delivery card (Task 11)
@@ -975,6 +975,7 @@ Each full run spends about 550 of the 3,600 daily Orpheus tokens, so do not run 
 
 ## Changelog
 
+- 2026-12-19: The project was renamed to AI Recruitment and Multi-Agent Interview Preparation Platform (short name AIR-MIPP). In this page only the container names changed: `ath_redis` is now `air-mipp-redis`.
 - 2026-12-18: Task 16 steps 1 to 3 of 5 done (voice case format and scoring, the `run_voice` runner, and the 26-case dataset with its README and recording sheet); steps 4 and 5 (recording, baseline, calibration) deferred until after Phase 13 and recorded as open item 62, with the task map row set to "in progress".
 - 2026-12-18: Task 15 (cross-browser QA) deferred until after the rest of Phase 8: marked in the task map and as open item 61, with the plan, a short smoke test for before real candidates use voice, and the open items it decides.
 - 2026-12-18: Task 14 checked and filled the unit tests, in three steps, with no change to the code of the app. Backend: 25 tests for the refusals of the interview lookup and the consent service that must reach the browser unchanged, the default Redis client of three services, and the byte order of `wav_audio`. Frontend: about 60 tests for a finished interview (409), the pages behind the first question, the verdict and colours of the score, `Sources.tsx` (new test file), a browser that throws, and a few small branches of the voice hooks; the suite goes from 1,842 to 1,902 tests. The frontend job of CI now runs `npm test` (open item 15 resolved). A "Tests (Task 14)" section lists where each scenario of the tracker is tested and what is left untested (open items 57 to 60).

@@ -29,7 +29,7 @@ from app.agents.recruiter.matching_agent import MatchingAgent
 from app.agents.recruiter.question_agent import QuestionGenerationAgent
 from app.agents.recruiter.ranking_agent import RankingAgent
 from app.agents.recruiter.recommendation_agent import HiringRecommendationAgent
-from app.graphs.graph_state import TalentHubState
+from app.graphs.graph_state import AirMippState
 from app.services.recruiter_service import RecruiterService
 
 logger = logging.getLogger(__name__)
@@ -63,7 +63,7 @@ class RecruiterGraph:
     # ── Graph ──────────────────────────────────────────────────────────────
 
     def _build(self):
-        g = StateGraph(TalentHubState)
+        g = StateGraph(AirMippState)
         g.add_node("load_jd", self._load_jd)
         g.add_node("load_candidates", self._load_candidates)
         g.add_node("match_candidates", self._match_candidates)
@@ -79,14 +79,14 @@ class RecruiterGraph:
         g.add_edge("rank_candidates", END)
         return g.compile()
 
-    async def _load_jd(self, state: TalentHubState) -> dict:
+    async def _load_jd(self, state: AirMippState) -> dict:
         jd = await self.service.get_jd_data(state["jd_id"], state["user_id"])
         return {"jd_data": jd["parsed_data"], "jd_title": jd["title"]}
 
-    async def _load_candidates(self, state: TalentHubState) -> dict:
+    async def _load_candidates(self, state: AirMippState) -> dict:
         return {"candidates": await self.service.load_candidate_pool()}
 
-    async def _match_candidates(self, state: TalentHubState) -> dict:
+    async def _match_candidates(self, state: AirMippState) -> dict:
         candidates = state["candidates"]
         matches = await self.matcher.compute_matches(
             [c["resume_data"] for c in candidates], state["jd_data"]
@@ -98,7 +98,7 @@ class RecruiterGraph:
             ]
         }
 
-    async def _rank_candidates(self, state: TalentHubState) -> dict:
+    async def _rank_candidates(self, state: AirMippState) -> dict:
         ranked = self.ranker.rank(
             state.get("candidate_scores", []), top_n=state.get("top_n")
         )

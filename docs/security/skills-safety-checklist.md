@@ -71,7 +71,7 @@ Anthropic's guidance is blunt: use skills only from sources you trust, meaning o
 
 | Skill | Source | Scripts | `allowed-tools` | Reads external content |
 |---|---|---|---|---|
-| `talent-hub-conventions` | Team-written | None | None | No |
+| `air-mipp-conventions` | Team-written | None | None | No |
 | `content-source-vetting` | Team-written | None | None | Yes (web pages; treated as untrusted data) |
 | `interview-rubric-authoring` | Team-written | None | None | No |
 | `eval-golden-set` | Team-written | None | None | No |

@@ -454,7 +454,7 @@ async def test_every_request_carries_the_user_agent():
     )
     async with client:
         await check_links([f"{HOST}/ok"], client=client, resolver=public, host_delay=0)
-    assert seen[0][2]["user-agent"].startswith("AITalentHub-LinkCheck/")
+    assert seen[0][2]["user-agent"].startswith("AIR-MIPP-LinkCheck/")
 
 
 async def test_the_function_closes_a_client_it_made_but_not_one_it_was_given(

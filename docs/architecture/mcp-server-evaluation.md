@@ -1,4 +1,4 @@
-# Should Talent Hub expose an MCP server?
+# Should AIR-MIPP expose an MCP server?
 
 A decision record. **Nothing is built.**
 
@@ -7,13 +7,13 @@ A decision record. **Nothing is built.**
 
 ## The question
 
-Today Talent Hub *calls* other people's MCP servers through the gateway. The idea here is the reverse: publish our own **read-only** MCP server so a recruiter's own AI assistant could ask Talent Hub things like "rank the candidates for my Data Analyst job" without opening our web app.
+Today AIR-MIPP *calls* other people's MCP servers through the gateway. The idea here is the reverse: publish our own **read-only** MCP server so a recruiter's own AI assistant could ask AIR-MIPP things like "rank the candidates for my Data Analyst job" without opening our web app.
 
 ## Decision
 
 **Not now.** We record the design below and revisit after Phase 11 (security hardening), or earlier if the triggers at the end are met.
 
-Reasons in one paragraph: what recruiters would want (rankings) is not a plain read in our system, it carries personal data about candidates and text that candidates wrote, and a public MCP server needs an OAuth 2.1 setup that Talent Hub does not have. Each of those is solvable, but together they are a feature, not a spike, and no recruiter has asked for it yet.
+Reasons in one paragraph: what recruiters would want (rankings) is not a plain read in our system, it carries personal data about candidates and text that candidates wrote, and a public MCP server needs an OAuth 2.1 setup that AIR-MIPP does not have. Each of those is solvable, but together they are a feature, not a spike, and no recruiter has asked for it yet.
 
 ## What exists today (checked in the repo)
 
@@ -88,7 +88,7 @@ Rules:
 
 ## Triggers to revisit early
 
-- A real recruiter asks to use Talent Hub from their own AI assistant.
+- A real recruiter asks to use AIR-MIPP from their own AI assistant.
 - We choose a hosted identity provider for other reasons.
 - Option D (a scoped API key) turns out to be what recruiters actually want.
 

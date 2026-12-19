@@ -1,4 +1,4 @@
-"""Demo MCP server for Talent Hub development.
+"""Demo MCP server for AIR-MIPP development.
 
 A tiny, self-hosted MCP server (streamable HTTP) with one read-only tool. It exists so
 the MCPGateway can be exercised end to end — real network, real protocol — without any
@@ -71,7 +71,7 @@ def _security() -> TransportSecuritySettings:
 
 
 mcp = FastMCP(
-    "talent-hub-demo-reference",
+    "air-mipp-demo-reference",
     host=os.getenv("MCP_DEMO_HOST", "0.0.0.0"),
     port=int(os.getenv("MCP_DEMO_PORT", "8100")),
     transport_security=_security(),

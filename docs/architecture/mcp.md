@@ -1,4 +1,4 @@
-# MCP in AI Talent Hub
+# MCP in AIR-MIPP
 
 How the backend talks to external MCP (Model Context Protocol) servers, why it is built this way, and the rules for adding a server.
 

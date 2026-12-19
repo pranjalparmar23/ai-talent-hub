@@ -1,7 +1,7 @@
 from typing import TypedDict, Optional, List
 
 
-class TalentHubState(TypedDict, total=False):
+class AirMippState(TypedDict, total=False):
     user_id: str
     resume_data: dict
     jd_data: dict

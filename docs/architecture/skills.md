@@ -1,6 +1,6 @@
-# Agent Skills in AI Talent Hub
+# Agent Skills in AIR-MIPP
 
-What Agent Skills are, where they live, and the decision on where Talent Hub uses them.
+What Agent Skills are, where they live, and the decision on where AIR-MIPP uses them.
 
 **Tracker:** Phase 6, task 1 (learn the basics), task 3 (decide where Skills apply). Related: task 2 (first skill), task 4 (three dev skills), task 5 (safety checklist).
 
@@ -9,7 +9,7 @@ What Agent Skills are, where they live, and the decision on where Talent Hub use
 A Skill is a folder with a `SKILL.md` file: YAML frontmatter plus Markdown instructions, and optionally extra files and scripts. Claude reads it when the task matches, instead of us pasting the same instructions into every prompt.
 
 ```
-.claude/skills/talent-hub-conventions/
+.claude/skills/air-mipp-conventions/
   SKILL.md            # required: frontmatter + instructions
   references/...      # optional: longer notes, read only when needed
   scripts/...         # optional: helper scripts, run via bash
@@ -17,8 +17,8 @@ A Skill is a folder with a `SKILL.md` file: YAML frontmatter plus Markdown instr
 
 ```yaml
 ---
-name: talent-hub-conventions
-description: Project conventions for AI Talent Hub (FastAPI, SQLAlchemy async, LangGraph, tests, commits). Use when writing or reviewing code in this repo.
+name: air-mipp-conventions
+description: Project conventions for AIR-MIPP (FastAPI, SQLAlchemy async, LangGraph, tests, commits). Use when writing or reviewing code in this repo.
 ---
 ```
 
@@ -53,7 +53,7 @@ Consequences for how we write skills:
 - Custom skills do not sync across surfaces. A skill in the repo is available to Claude Code working in the repo, not automatically in claude.ai or the API.
 - The older `.claude/commands/` files still work, but skills are the recommended form.
 
-## 4. Decision: where Skills apply in Talent Hub
+## 4. Decision: where Skills apply in AIR-MIPP
 
 **Decision: Skills are for the development workflow only. In-app agents do not use them.**
 
@@ -87,7 +87,7 @@ Why:
 
 | Skill | Purpose | Task |
 |---|---|---|
-| `talent-hub-conventions` | Repo layout, async and test patterns, lint and commit rules | 2 |
+| `air-mipp-conventions` | Repo layout, async and test patterns, lint and commit rules | 2 |
 | `content-source-vetting` | Licence, terms of service and trust checks before ingesting a source or enabling an MCP server | 4 |
 | `interview-rubric-authoring` | How to write a scoring rubric per interview type | 4 |
 | `eval-golden-set` | How to build and maintain a golden evaluation set | 4 |

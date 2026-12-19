@@ -21,9 +21,9 @@ from typing import Any, Callable, Dict, List, Mapping, Optional
 # ── Environments and projects ────────────────────────────────
 
 PROJECT_NAMES = {
-    "dev": "talent-hub-development",
-    "ci": "talent-hub-staging",
-    "prod": "talent-hub-production",
+    "dev": "air-mipp-development",
+    "ci": "air-mipp-staging",
+    "prod": "air-mipp-production",
 }
 
 _ENV_ALIASES = {

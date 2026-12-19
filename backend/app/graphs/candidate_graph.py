@@ -19,7 +19,7 @@ from app.agents.candidate.ats_agent import ATSAgent
 from app.agents.candidate.resume_parser import ResumeParserAgent
 from app.agents.candidate.roadmap_agent import RoadmapAgent
 from app.agents.candidate.skill_gap_agent import SkillGapAgent
-from app.graphs.graph_state import TalentHubState
+from app.graphs.graph_state import AirMippState
 
 logger = logging.getLogger(__name__)
 
@@ -52,7 +52,7 @@ class CandidateGraph:
         endpoints call the underlying agents directly via the run_* helpers below.
         The full graph exists for future 'run everything in one shot' use cases.
         """
-        g = StateGraph(TalentHubState)
+        g = StateGraph(AirMippState)
 
         g.add_node("parse_resume", self._parse_resume)
         g.add_node("ats_check", self._ats_check)
@@ -69,11 +69,11 @@ class CandidateGraph:
 
     # ── Node implementations ─────────────────────────────────────────────
 
-    async def _parse_resume(self, state: TalentHubState) -> dict[str, Any]:
+    async def _parse_resume(self, state: AirMippState) -> dict[str, Any]:
         parsed = await self.parser.parse(state.get("raw_resume_text", ""))
         return {"resume_data": parsed}
 
-    async def _ats_check(self, state: TalentHubState) -> dict[str, Any]:
+    async def _ats_check(self, state: AirMippState) -> dict[str, Any]:
         result = await self.ats.analyze(
             state.get("resume_data") or {},
             state.get("jd_data") or {},
@@ -83,7 +83,7 @@ class CandidateGraph:
             "ats_feedback": result,
         }
 
-    async def _skill_gap_analysis(self, state: TalentHubState) -> dict[str, Any]:
+    async def _skill_gap_analysis(self, state: AirMippState) -> dict[str, Any]:
         result = await self.skill_gap.analyze(
             (state.get("resume_data") or {}).get("skills", []),
             (state.get("jd_data") or {}).get("skills_required", []),
@@ -93,7 +93,7 @@ class CandidateGraph:
             "skill_gap_details": result,
         }
 
-    async def _generate_roadmap(self, state: TalentHubState) -> dict[str, Any]:
+    async def _generate_roadmap(self, state: AirMippState) -> dict[str, Any]:
         target_role = (state.get("jd_data") or {}).get("title") or "target role"
         plan = await self.roadmap.generate(
             state.get("skill_gap", []),

@@ -1,3 +1,8 @@
+# The project name is what Docker Desktop shows as the group, and it prefixes the
+# network and volume names (for example air-mipp_postgres_data). Without this line
+# Docker would use the folder name, "docker".
+name: air-mipp
+
 version: "3.9"
 
 services:
@@ -5,12 +10,12 @@ services:
   postgres:
     image: postgres:16-alpine
     platform: linux/arm64/v8 
-    container_name: ath_postgres
+    container_name: air-mipp-postgres
     restart: unless-stopped
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-postgres}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-root}
-      POSTGRES_DB: ${POSTGRES_DB:-talent_hub}
+      POSTGRES_DB: ${POSTGRES_DB:-air_mipp}
     ports:
       - "5432:5432"
     volumes:
@@ -25,7 +30,7 @@ services:
   redis:
     image: redis:7-alpine
     platform: linux/arm64/v8
-    container_name: ath_redis
+    container_name: air-mipp-redis
     restart: unless-stopped
     command: redis-server --appendonly yes
     ports:
@@ -41,7 +46,7 @@ services:
   # ── ChromaDB (vector store for RAG) ──────────────────────────
   chromadb:
     image: chromadb/chroma:0.5.23
-    container_name: ath_chromadb
+    container_name: air-mipp-chromadb
     restart: unless-stopped
     ports:
       - "8001:8000"
@@ -68,7 +73,7 @@ services:
     build:
       context: ../backend
       dockerfile: ../docker/Dockerfile
-    container_name: ath_mcp_demo
+    container_name: air-mipp-mcp-demo
     restart: unless-stopped
     profiles: ["demo"]
     ports:
@@ -90,7 +95,7 @@ services:
     build:
       context: ../backend
       dockerfile: ../docker/Dockerfile
-    container_name: ath_backend
+    container_name: air-mipp-backend
     restart: unless-stopped
     ports:
       - "8000:8000"
@@ -98,7 +103,7 @@ services:
       - ../backend/.env
     environment:
       # Override hostnames inside Docker network
-      - DATABASE_URL=postgresql+asyncpg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-root}@postgres:5432/${POSTGRES_DB:-talent_hub}
+      - DATABASE_URL=postgresql+asyncpg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-root}@postgres:5432/${POSTGRES_DB:-air_mipp}
       - REDIS_URL=redis://redis:6379
       - CHROMA_HOST=chromadb
       - CHROMA_PORT=8000

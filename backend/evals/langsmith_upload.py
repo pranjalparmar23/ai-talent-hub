@@ -10,7 +10,7 @@ How a case maps to a LangSmith example:
     case.split   -> example split (dev or test)
     case.id, area, tags, source, added, notes, pair_with -> example metadata
 
-One dataset per area and version, for example `ai-talent-hub-retrieval-v1`. A published
+One dataset per area and version, for example `air-mipp-retrieval-v1`. A published
 version is never edited, so a `v2` file becomes a new dataset and `v1` stays as it was.
 
 Examples are matched by case id (stored in the metadata as `case_id`), so running this
@@ -44,7 +44,7 @@ from typing import Any
 
 from evals.cases import DATASETS, Case, DatasetError, dataset_path, load_dataset
 
-DATASET_PREFIX = "ai-talent-hub"
+DATASET_PREFIX = "air-mipp"
 KEY_NAME = "LANGSMITH_API_KEY"
 _VERSION_IN_NAME = re.compile(r"\.v(\d+)\.jsonl$")
 
@@ -310,7 +310,7 @@ def main(
                 name,
                 examples,
                 description=(
-                    f"AI Talent Hub golden set ({area}). Copy of "
+                    f"AIR-MIPP golden set ({area}). Copy of "
                     f"backend/evals/datasets/.../{path.name}. The file in the "
                     "repository is the source of truth; do not edit here."
                 ),

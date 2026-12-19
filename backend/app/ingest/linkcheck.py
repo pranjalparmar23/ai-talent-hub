@@ -59,9 +59,7 @@ from app.mcp.security import (
 
 logger = logging.getLogger(__name__)
 
-USER_AGENT = (
-    "AITalentHub-LinkCheck/1.0 (+https://github.com/pranjalparmar23/ai-talent-hub)"
-)
+USER_AGENT = "AIR-MIPP-LinkCheck/1.0 (+https://github.com/pranjalparmar23/air-mipp)"
 DEFAULT_TIMEOUT = 10.0  # seconds, for one request
 DEFAULT_CONCURRENCY = 5  # requests in flight at once, across all hosts
 DEFAULT_MAX_REDIRECTS = 3
