@@ -27,6 +27,7 @@ from tests.unit.evals._builders import (
     retrieval_case,
     retrieval_dict,
     roadmap_dict,
+    voice_dict,
     write_dataset,
 )
 
@@ -339,6 +340,7 @@ def datasets(tmp_path, monkeypatch):
         [retrieval_dict("ret-001"), retrieval_dict("ret-002", split="test")],
     )
     write_dataset(tmp_path, monkeypatch, "roadmap", [roadmap_dict("rdm-001")])
+    write_dataset(tmp_path, monkeypatch, "voice", [voice_dict("vce-001")])
     return tmp_path
 
 
@@ -361,6 +363,10 @@ def test_dry_run_needs_no_key_and_no_client(datasets, capsys):
         "ai-talent-hub-roadmap-v1: would send 1 examples from links.v1.jsonl (dev 1, test 0)"
         in out
     )
+    assert (
+        "ai-talent-hub-voice-v1: would send 1 examples from answers.v1.jsonl (dev 1, test 0)"
+        in out
+    )
 
 
 def test_without_a_key_nothing_is_uploaded_and_it_is_not_an_error(datasets, capsys):
@@ -380,16 +386,18 @@ def test_an_empty_key_counts_as_no_key(datasets, capsys):
     assert "not set" in capsys.readouterr().out
 
 
-def test_a_run_with_a_key_uploads_both_areas(datasets, capsys):
+def test_a_run_with_a_key_uploads_every_area(datasets, capsys):
     client = FakeClient()
     code = run([], client)
     out = capsys.readouterr().out
     assert code == 0
     assert "ai-talent-hub-retrieval-v1: 2 created, 0 updated, 0 unchanged" in out
     assert "ai-talent-hub-roadmap-v1: 1 created, 0 updated, 0 unchanged" in out
+    assert "ai-talent-hub-voice-v1: 1 created, 0 updated, 0 unchanged" in out
     assert set(client.datasets) == {
         "ai-talent-hub-retrieval-v1",
         "ai-talent-hub-roadmap-v1",
+        "ai-talent-hub-voice-v1",
     }
 
 
@@ -477,3 +485,15 @@ def test_a_bad_argument_exits_two(datasets):
 
 def test_the_key_name_is_the_one_the_documentation_gives():
     assert up.KEY_NAME == "LANGSMITH_API_KEY"
+
+
+def test_a_voice_case_is_sent_as_text_and_numbers_never_as_audio(datasets):
+    client = FakeClient()
+    run(["--area", "voice"], client)
+    dataset = client.datasets["ai-talent-hub-voice-v1"]
+    (example,) = client.store[dataset.id].values()
+    assert example.inputs == {
+        "audio": "vce-001.m4a",
+        "script": "I rolled back the deploy and then checked the logs again for errors.",
+    }
+    assert example.metadata["area"] == "voice"

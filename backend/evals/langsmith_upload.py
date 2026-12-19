@@ -21,13 +21,16 @@ that has no case in the file is only reported.
 Run from backend/:
 
     python -m evals.langsmith_upload --dry-run          # show what would be sent, no network
-    python -m evals.langsmith_upload                    # both areas, latest versions
+    python -m evals.langsmith_upload                    # every area, latest versions
     python -m evals.langsmith_upload --area retrieval --version 1 --verbose
 
 It reads `LANGSMITH_API_KEY` from the environment or from backend/.env. Without it the
 command prints a note and exits 0, so it is safe in any script. The cases are synthetic
 and hold no secrets, but they do leave this machine, so leave the key unset if you do not
 want that.
+
+Voice cases send the script text and the numbers only. The recordings (a person's voice)
+are never uploaded: the case holds just the audio file's name.
 """
 
 import argparse

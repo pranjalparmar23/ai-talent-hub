@@ -19,6 +19,7 @@ from evals.cases import (
     load_dataset,
     main,
     read_cases,
+    script_words,
     select,
     tag_counts,
     unreviewed,
@@ -465,6 +466,11 @@ def test_shipped_datasets_do_not_edit_a_case_in_place():
     second = {c.id: c.split for c in load_dataset("roadmap", 1)}
     assert second["rdm-001"] == "dev"
     assert second["rdm-013"] in {"dev", "test"}
+    third = {c.id: c.split for c in load_dataset("voice", 1)}
+    assert third["vce-001"] == "dev"
+    assert third["vce-003"] == "test"
+    assert third["vce-021"] == "test"
+    assert len(third) == 26
 
 
 def test_shipped_roadmap_has_a_safety_case_with_a_canary():
@@ -479,3 +485,107 @@ def test_models_are_not_shared_between_cases():
     before = deepcopy(loaded[1].model_dump())
     loaded[0].expected.relevant_keywords.append("changed")
     assert loaded[1].model_dump() == before
+
+
+# ── the shipped voice dataset ────────────────────────────────
+
+REPO_ROOT = Path(__file__).resolve().parents[4]
+VOICE_SLICES = {
+    "quiet-voice",
+    "fast",
+    "slow",
+    "fillers",
+    "long-pauses",
+    "noisy-room",
+    "short-answer",
+    "silence",
+    "jargon",
+    "messy",
+    "borderline",
+    "regression",
+    "fairness",
+}
+
+
+@pytest.fixture(scope="module")
+def voice():
+    return load_dataset("voice")
+
+
+def test_the_voice_set_covers_every_slice_it_was_made_for(voice):
+    counts = tag_counts(voice)
+    missing = sorted(VOICE_SLICES - {tag for tag, n in counts.items() if n})
+    assert missing == []
+
+
+def test_every_recording_has_its_own_file_name_made_from_its_id(voice):
+    names = [c.input.audio for c in voice]
+    assert len(set(names)) == len(names)
+    assert all(c.input.audio.startswith(c.id + ".") for c in voice)
+
+
+def test_no_recording_is_kept_in_the_repository(voice):
+    folder = cases_module.DATASETS_DIR / "voice"
+    audio = [
+        p.name
+        for p in folder.iterdir()
+        if p.suffix.lstrip(".") in cases_module.AUDIO_EXTENSIONS
+    ]
+    assert audio == []
+
+
+def test_the_audio_folder_is_ignored_by_git():
+    ignored = (REPO_ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()
+    assert "data/eval/audio/" in [line.strip() for line in ignored]
+
+
+def test_the_silent_recordings_are_the_only_ones_without_a_script(voice):
+    silent = [c for c in voice if c.expected.no_speech]
+    assert len(silent) >= 3
+    assert {c.id for c in silent} == {c.id for c in voice if not c.input.script}
+    assert any("regression" in c.tags for c in silent)  # the real "Thank you." bug
+    assert {"technical", "non-technical"} <= {t for c in silent for t in c.tags}
+
+
+def test_an_ordinary_answer_is_long_enough_to_measure_and_short_enough_to_record(voice):
+    """About fifteen to forty seconds of speech: 25 to 110 words at a normal pace."""
+    for c in voice:
+        if c.expected.no_speech or "short-answer" in c.tags:
+            continue
+        words = len(script_words(c.input.script))
+        assert 25 <= words <= 110, c.id
+
+
+def test_a_short_answer_is_short(voice):
+    for c in select(voice, tags=["short-answer"]):
+        assert len(script_words(c.input.script)) <= 12, c.id
+
+
+def test_a_quiet_voice_pair_reads_the_same_script_as_its_partner(voice):
+    by_id = {c.id: c for c in voice}
+    pairs = [c for c in select(voice, tags=["quiet-voice", "fairness"])]
+    assert len(pairs) >= 2
+    for c in pairs:
+        partner = by_id[c.pair_with]
+        assert c.input.script == partner.input.script, c.id
+        assert "quiet-voice" not in partner.tags
+
+
+def test_both_kinds_of_filler_are_labelled_somewhere(voice):
+    said = {name for c in voice for name in c.expected.fillers_said}
+    assert {"um", "uh"} <= said  # hesitation sounds, not in the script
+    assert {
+        "you know",
+        "i mean",
+        "basically",
+    } <= said  # words and phrases, in the script
+
+
+def test_pauses_are_labelled_with_a_case_that_should_not_count(voice):
+    labelled = {
+        c.id: c.expected.long_pauses
+        for c in voice
+        if c.expected.long_pauses is not None
+    }
+    assert max(labelled.values()) >= 2
+    assert 0 in labelled.values()  # the one-second pauses: not long

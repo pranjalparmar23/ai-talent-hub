@@ -689,16 +689,24 @@ def test_a_file_of_another_area_is_refused(tmp_path, audio_dir, capsys):
     assert "another area" in err
 
 
-def test_voice_is_not_a_known_dataset_until_it_is_registered(
-    tmp_path, audio_dir, capsys
-):
-    code, _, err = run([], FakeListener(), tmp_path, capsys, audio_dir)
+def test_voice_is_a_registered_dataset(tmp_path, monkeypatch, audio_dir, capsys):
+    """With no --file the runner reads the shipped answers file, so the area must exist."""
+    assert cases_module.DATASETS["voice"] == ("voice", "answers")
+    folder = tmp_path / "datasets" / "voice"
+    folder.mkdir(parents=True)
+    (folder / "answers.v1.jsonl").write_text(
+        json.dumps(case_dict("vce-001")) + "\n", encoding="utf-8"
+    )
+    monkeypatch.setattr(cases_module, "DATASETS_DIR", tmp_path / "datasets")
+    make_audio(audio_dir, case("vce-001"))
 
-    assert code == 1
-    assert "unknown area 'voice'" in err
+    code, out, _ = run(["--gap", "0"], FakeListener(), tmp_path, capsys, audio_dir)
+
+    assert code == 0
+    assert "answers.v1.jsonl, 1 of 1 cases" in out
 
 
-def test_the_registered_dataset_is_found_by_its_area(
+def test_the_latest_version_of_the_dataset_is_the_one_run(
     tmp_path, monkeypatch, audio_dir, capsys
 ):
     folder = tmp_path / "datasets" / "voice"
@@ -708,7 +716,6 @@ def test_the_registered_dataset_is_found_by_its_area(
         "\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8"
     )
     monkeypatch.setattr(cases_module, "DATASETS_DIR", tmp_path / "datasets")
-    monkeypatch.setitem(cases_module.DATASETS, "voice", ("voice", "answers"))
     make_audio(audio_dir, case("vce-001"), case("vce-002"))
     fake = FakeListener()
 

@@ -81,6 +81,7 @@ DATASETS_DIR = Path(__file__).parent / "datasets"
 DATASETS: dict[str, tuple[str, str]] = {
     "retrieval": ("knowledge", "retrieval"),
     "roadmap": ("roadmap", "links"),
+    "voice": ("voice", "answers"),
 }
 
 # A case id is "<prefix>-<number>", and the prefix says which area it belongs to.

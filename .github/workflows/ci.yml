@@ -83,7 +83,7 @@ jobs:
 
   # ── Frontend: Type check + Lint + Tests ──────────────────────
   frontend:
-    name: Frontend — Type Check & Lint
+    name: Frontend — Type Check, Lint & Tests
     runs-on: ubuntu-latest
 
     defaults:
