@@ -1,5 +1,5 @@
 # ============================================================
-#  AI TALENT HUB — .gitignore
+#  AIR-MIPP — .gitignore
 #  FastAPI · LangGraph · React · TypeScript · Azure · Docker
 # ============================================================
 
@@ -149,6 +149,8 @@ backend/static/collected/
 *.xlsx
 !docs/**/*.pdf
 data/eval/results
+# Recordings of a person's voice for the voice evaluation set: never committed
+data/eval/audio/
 data/snapshots/
 
 

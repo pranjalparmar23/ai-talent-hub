@@ -1,4 +1,4 @@
-# AI Recruitment and Multi - Agent Interview Preparation Platform
+# AI Recruitment and Multi-Agent Interview Preparation Platform
 
 An AI platform that helps people get hired and helps companies hire.
 
@@ -45,8 +45,8 @@ You need Docker, Python 3.12, Node.js 20, and a free API key from [console.groq.
 ### 1. Get the code
 
 ```bash
-git clone https://github.com/pranjalparmar23/ai-talent-hub.git
-cd ai-talent-hub
+git clone https://github.com/pranjalparmar23/air-mipp.git
+cd air-mipp
 ```
 
 ### 2. Set up your settings (`.env`)
@@ -120,7 +120,7 @@ Open http://localhost:5173.
 The tests need a separate test database. Create it once:
 
 ```bash
-docker exec -it ath_postgres psql -U postgres -c "CREATE DATABASE talent_hub_test;"
+docker exec -it air-mipp-postgres psql -U postgres -c "CREATE DATABASE air_mipp_test;"
 ```
 
 Then, from the `backend` folder:
@@ -138,7 +138,7 @@ GitHub runs these checks automatically on every pull request.
 ## Folder tree
 
 ```
-ai-talent-hub/
+air-mipp/
 ├── .claude/skills/          Helper skills used while developing
 ├── .github/workflows/       ci.yml: the automatic checks on every pull request
 │

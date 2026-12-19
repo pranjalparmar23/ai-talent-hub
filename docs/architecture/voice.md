@@ -256,7 +256,7 @@ curl -s -X POST "http://localhost:8000/api/candidate/interview/$SID/transcribe" 
   --data-binary @voice_audio_20261125T123407Z_2.wav
 ```
 
-A clip with speech returns the text and `remaining`; a nearly silent clip returns 422 `no_speech`. Counters can be read in Redis with `docker exec ath_redis redis-cli --scan --pattern 'voice:stt:*'`.
+A clip with speech returns the text and `remaining`; a nearly silent clip returns 422 `no_speech`. Counters can be read in Redis with `docker exec air-mipp-redis redis-cli --scan --pattern 'voice:stt:*'`.
 
 ## Speak endpoint (Task 5)
 
@@ -317,7 +317,7 @@ curl -s -D - -X POST "http://localhost:8000/api/candidate/interview/$SID/speak" 
   -H "Authorization: Bearer $TOKEN" -o again.wav        # X-Voice-Cache: hit, no tokens used
 ```
 
-Play `question.wav`; it should be audible and about 7 s long. Counters: `docker exec ath_redis redis-cli --scan --pattern 'voice:tts:*'`.
+Play `question.wav`; it should be audible and about 7 s long. Counters: `docker exec air-mipp-redis redis-cli --scan --pattern 'voice:tts:*'`.
 
 ## Voice recorder (Task 6)
 
@@ -596,7 +596,7 @@ On the screen: a recording adds its id to the list (the oldest is dropped past 1
 1. Record an answer of two or three sentences with a clear "um" in it, and click stop. The words appear in the answer box. In the browser's network tab the `/transcribe` reply has a `clip_id`.
 2. Send the answer. The `/respond` request body has `voice_clips` with that id. Do the same with a typed answer: the body is only `response`.
 3. Finish the interview and open `GET …/feedback` (or the page): `delivery` has `answers_spoken: 1`, and `per_answer[0]` has words, pace, fillers and pauses. A typed-only interview has `delivery: null`.
-4. In Redis, `docker exec ath_redis redis-cli --scan --pattern 'voice:delivery:*'` shows no key once the answer is sent (the clip was taken out), and a recording that was never sent disappears after two hours.
+4. In Redis, `docker exec air-mipp-redis redis-cli --scan --pattern 'voice:delivery:*'` shows no key once the answer is sent (the clip was taken out), and a recording that was never sent disappears after two hours.
 5. Record, empty the answer box, type a new answer and send it: no `voice_clips`.
 
 ## Delivery card (Task 11)
@@ -821,7 +821,7 @@ Each new test was run against a broken copy of the source (for example: always a
 
 - **12 branches** that cannot be reached from the screen or in a browser: a fallback after `split()` that always has a first item (`recorderSupport.ts`, twice in `speechSupport.ts`), a "released" check in a timer that is stopped on release (`useAudioLevel.ts`), a page with no `window` (`useSpeech.ts`, `useVoiceRecorder.ts`), the missing outcome after a clip (`useSpeech.ts`), a consent answer with no settings loaded (`useVoiceSettings.ts`), the fallback after the "unknown" message (`voiceMessages.ts`), a dialog with no element (`ConsentDialog.tsx`), and a Listen click or an answer with no interview loaded (`InterviewChat.tsx`). Forcing them would test the test, not the code.
 - **The screens outside voice**: `AnalysisView`, `Dashboard`, `InterviewSetup`, `ResumeUpload` and `PrivateRoute` have no tests (open item 58).
-- **Real browsers, microphones, voices and screen readers**: Task 15 and the manual checks.
+- **Real browsers, microphones, voices and screen readers**: Task 15 (deferred, open item 61) and the manual checks.
 - **Real Groq**: open items 1, 4 and 18.
 
 ### In CI
@@ -859,8 +859,8 @@ The frontend job now runs `npm test` after the type check and ESLint. The backen
 | 12 | Privacy and consent — **done** | Agreement kept on the account and tied to a wording version; `/transcribe` refuses without it; the screen asks first and hands-free waits for it |
 | 13 | Accessibility and language — **done** | WCAG 2.2 AA on the interview screen, consent dialog and feedback page; English only said on the screen; a note when spoken words may be wrong; a manual screen reader and keyboard check |
 | 14 | Unit tests — **done** | The scenarios in "Tests (Task 14)" below; `npm test` now runs in CI |
-| 15 | Cross-browser QA | — |
-| 16 | Voice evaluation set (word error rate, latency, LangSmith) | Uses the same measuring approach as the script |
+| 15 | Cross-browser QA — **deferred** (open item 61) | Real browsers, phones, microphones and screen readers; to be done by hand after the rest of Phase 8 |
+| 16 | Voice evaluation set (word error rate, latency, LangSmith) — **in progress** (steps 1 to 3 of 5 done; recording and calibration deferred, open item 62) | Uses the same measuring approach as the script |
 | 17 | Streaming over WebSocket | Out of scope |
 
 ## Measured numbers
@@ -963,6 +963,8 @@ Each full run spends about 550 of the 3,600 daily Orpheus tokens, so do not run 
 58. **The screens outside voice have no tests.** `AnalysisView`, `Dashboard`, `InterviewSetup`, `ResumeUpload` and `PrivateRoute` are at 0% in the frontend, and the resume, job description and ATS routes of `candidate_routes.py` have gaps. They are older than Phase 8 and were not part of this task.
 59. **The coverage tool is not in the project.** The frontend numbers were measured with `@vitest/coverage-v8` installed with `--no-save`, so the figures in this page are not repeated by a plain `npm test`. Adding the package to `devDependencies`, and a coverage limit to CI, is a small change that waits for a decision (a limit that is too high makes every later change fail for the wrong reason).
 60. **The backend counts were measured outside the project's own machine.** Four route tests (the OpenAPI "registered once" checks and one bad-token check) cannot run in the stand-in app used for the measurement, so run `cd backend && pytest tests/unit --no-cov -q` for the numbers that count.
+61. **Cross-browser QA (Task 15) is deferred.** Decided on 2026-12-18 to do it by hand after the rest of the project, because it needs real browsers, phones, microphones and screen readers. Until it is done, voice is tested with fakes and in one desktop browser only, so **keep `VOICE_ENABLED=false` for real candidates**, and before anyone but the developer uses voice do a short smoke test in Chrome and Safari on a Mac (consent, Listen, record and transcribe, hands-free, blocked microphone, send, feedback page; about 20 minutes). The full pass is: Chrome, Safari, Firefox and Edge on a computer, Safari on an iPhone and Chrome on an Android phone, with VoiceOver, NVDA and TalkBack for the screen reader steps, run at `http://localhost:5173` (a phone needs a USB port forward or an `https` tunnel, since the microphone needs a secure context). For each browser write down the format it really recorded (the `Content-Type` of the `/transcribe` request) and the voice `pickVoice` chose. Chrome's device mode does not count for phones (open item 21). It decides these open items: 6, 12, 16, 17, 21, 28, 30, 34, 44, 50, and 52 to 55; the zoom and 320 px checks of item 55 are in the manual check above.
+62. **Task 16 (voice evaluation set) is half done; recording and calibration are deferred.** Done on 2026-12-18, in three steps: the case format and scoring (`evals/cases.py`, `evals/metrics.py`), the runner (`python -m evals.run_voice`, with `--dry-run`, `--save` and `--compare`), and the dataset `backend/evals/datasets/voice/answers.v1.jsonl` (26 invented scripts, 19 dev and 7 test, all `model-draft`) with its README and a recording sheet kept out of git. Still to do, after Phase 13: record the 26 cases in the developer's own voice (about 10 minutes of speaking; the audio stays in `data/eval/audio/`, which git ignores), run the set against the real Groq Whisper, decide for each case that fails whether the label or the system is wrong, then set the limits from the dev results, confirm once on the test split, change the constants and tests, and update this page. Until then the thresholds in items 9, 35, 36 and 42 and the pace guide stay first guesses, the delivery card keeps showing numbers without a verdict (item 43), and **`VOICE_ENABLED` stays off for real candidates** (item 61). It decides items 4, 9, 35, 36 and 42 and is the condition for item 43.
 
 ## Sources (read 2026-11-25)
 
@@ -973,6 +975,9 @@ Each full run spends about 550 of the 3,600 daily Orpheus tokens, so do not run 
 
 ## Changelog
 
+- 2026-12-19: The project was renamed to AI Recruitment and Multi-Agent Interview Preparation Platform (short name AIR-MIPP). In this page only the container names changed: `ath_redis` is now `air-mipp-redis`.
+- 2026-12-18: Task 16 steps 1 to 3 of 5 done (voice case format and scoring, the `run_voice` runner, and the 26-case dataset with its README and recording sheet); steps 4 and 5 (recording, baseline, calibration) deferred until after Phase 13 and recorded as open item 62, with the task map row set to "in progress".
+- 2026-12-18: Task 15 (cross-browser QA) deferred until after the rest of Phase 8: marked in the task map and as open item 61, with the plan, a short smoke test for before real candidates use voice, and the open items it decides.
 - 2026-12-18: Task 14 checked and filled the unit tests, in three steps, with no change to the code of the app. Backend: 25 tests for the refusals of the interview lookup and the consent service that must reach the browser unchanged, the default Redis client of three services, and the byte order of `wav_audio`. Frontend: about 60 tests for a finished interview (409), the pages behind the first question, the verdict and colours of the score, `Sources.tsx` (new test file), a browser that throws, and a few small branches of the voice hooks; the suite goes from 1,842 to 1,902 tests. The frontend job of CI now runs `npm test` (open item 15 resolved). A "Tests (Task 14)" section lists where each scenario of the tracker is tested and what is left untested (open items 57 to 60).
 - 2026-12-17: Task 13 added accessibility and language (WCAG 2.2 AA for the interview screen, the consent dialog and the feedback page with its delivery card), in five steps. Shared pieces `a11y.ts`, `useDocumentTitle.ts` and `contrast.ts`. Focus rings and 44 px targets on every control, reduced motion (spinners, progress and score bars, smooth scrolling), a steady row of switches, a name and description for the answer box, one live region for each new question and for spoken words, a progress bar role, headings, a main landmark, page titles and focus on the heading when the feedback appears, a description of the radar chart, and four colours changed to reach 4.5 : 1 (three faint greys and the edge of the answer box). The screen says "Voice understands English only." beside the microphone, and "Voice can mishear…" under the answer box while it holds spoken words. A manual check with the keyboard, VoiceOver, zoom and reduced motion was added. No backend or API change, and no new consent version. Open items 31 and 32 are resolved and 37, 44 and 50 updated; 52 to 56 are new.
 - 2026-11-25: First version. Free-tier voice stack chosen.

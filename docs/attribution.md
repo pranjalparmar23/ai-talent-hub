@@ -1,6 +1,6 @@
 # Attribution and third-party content
 
-Credits and licence notices for outside material used by the AI Talent Hub knowledge layer (Phase 7).
+Credits and licence notices for outside material used by the AIR-MIPP knowledge layer (Phase 7).
 
 **Tracker:** Phase 7, tasks 6, 7, 10 and 12. **Last updated:** 2026-11-19.
 **Related:** `docs/mcp/vetting-log.md` (why each source got its verdict), `docs/architecture/knowledge-layer.md` (how credit is stored).
@@ -65,7 +65,7 @@ This is a record of what we use and how we credit it, not legal advice.
 > OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 > SOFTWARE.
 
-AI Talent Hub is not affiliated with or endorsed by the Tech Interview Handbook or its authors.
+AIR-MIPP is not affiliated with or endorsed by the Tech Interview Handbook or its authors.
 
 ---
 
@@ -108,7 +108,7 @@ Because the licence is unconfirmed, freeCodeCamp stays link-only. If a share-ali
 | What we do not store | Any text, code samples, images or other content from the pages |
 | Re-review by | 2027-02-09 |
 
-The names of tools, products and companies in the list belong to their owners. AI Talent Hub is not affiliated with or endorsed by any of them. Learners who follow a link go to the publisher's own site. All 44 links answered the link check on 2026-11-19.
+The names of tools, products and companies in the list belong to their owners. AIR-MIPP is not affiliated with or endorsed by any of them. Learners who follow a link go to the publisher's own site. All 44 links answered the link check on 2026-11-19.
 
 ### system-design-primer
 

@@ -3,7 +3,7 @@ from starlette.requests import Request
 import time
 import logging
 
-logger = logging.getLogger("ai_talent_hub")
+logger = logging.getLogger("air_mipp")
 
 
 class LoggingMiddleware(BaseHTTPMiddleware):

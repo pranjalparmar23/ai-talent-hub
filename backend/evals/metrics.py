@@ -18,18 +18,46 @@ Roadmap (one score per case): a list of named checks. The case passes when every
 passes. The same checks run on every case (no invented link, sources match links,
 sources and notice never both set, the model answered) and the case adds the rest.
 
+Voice (one score per recording): the run gives what the app did with the recording (text
+and delivery numbers, no speech, or an error) and the score sets it beside what a person
+heard when the recording was made.
+
+    wrongly refused      a recording with speech came back as "no speech" (never acceptable)
+    wrongly accepted     a recording with no speech came back as an answer
+    no word times        text came back but no word timestamps, so no pace or fillers
+    word error rate      word edits between the script and the transcript, over the words
+                of the script. Hesitation sounds are left out on both sides.
+    filler recall / precision   of the fillers said, how many were found; of the fillers
+                found, how many were said. Pooled over the cases, not averaged.
+    pause error          pauses found minus pauses left on purpose (mean of the size)
+    pace error           (pace found - pace spoken) / pace spoken (mean of the size)
+    latency ratio        seconds the call took for each second of audio (median)
+
+No pass mark is built in for the word error rate, the filler, pause or pace figures: they
+are measured, and the limits are set from what the system does (see the dataset's README).
+A case is `ok` when it was handled as it must be: refused when it holds no speech, and not
+refused, with word times, when it does.
+
 Every report is given for all cases, for each split, and for each tag, so a weak slice
 (non-technical roles, say) cannot hide in an average.
 """
 
 import json
+import statistics
 from collections import Counter
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from typing import Any, NamedTuple
 from urllib.parse import urlsplit
 
-from evals.cases import RetrievalCase, RetrievalExpected, RoadmapCase
+from app.services.delivery_metrics import DeliveryMetrics
+from evals.cases import (
+    RetrievalCase,
+    RetrievalExpected,
+    RoadmapCase,
+    VoiceCase,
+    script_words,
+)
 
 # ── what a search returned ───────────────────────────────────
 
@@ -306,6 +334,219 @@ def summarise_roadmap(scores: Sequence[RoadmapScore]) -> RoadmapSummary:
     )
 
 
+# ── voice scores ─────────────────────────────────────────────
+
+TEXT = "text"  # the app returned an answer
+NO_SPEECH = "no_speech"  # the app refused the recording as holding no speech
+ERROR = (
+    "error"  # the call failed (timeout, rate limit...): the recording was not judged
+)
+
+
+@dataclass(frozen=True)
+class VoiceObservation:
+    """What the app did with one recording. The runner fills it in.
+
+    outcome        TEXT, NO_SPEECH or ERROR.
+    text           the transcript (TEXT only).
+    delivery       the numbers `delivery_metrics.measure` gave for the transcript's word
+                   times (TEXT only). Empty numbers mean there were no word times.
+    audio_seconds  the length of the audio, as the service reports it.
+    latency_s      how long the call took.
+    error          the error code (ERROR only), for the list of problems.
+    """
+
+    outcome: str
+    text: str = ""
+    delivery: DeliveryMetrics | None = None
+    audio_seconds: float | None = None
+    latency_s: float | None = None
+    error: str | None = None
+
+
+@dataclass(frozen=True)
+class VoiceScore:
+    case_id: str
+    tags: tuple[str, ...]
+    split: str
+    outcome: str
+    expect_no_speech: bool
+    ok: bool | None  # None: the call failed, so nothing is judged
+    problem: str  # why it is not ok; empty when it is
+    wer: float | None = None  # only for a recording with speech that came back as text
+    has_word_times: bool | None = None  # same
+    fillers_said: int = 0
+    fillers_found: int = 0
+    fillers_matched: int = 0
+    pauses_said: int | None = None  # None: not counted by the person
+    pauses_found: int | None = None
+    pace_said: float | None = None  # None: speech time not given
+    pace_found: int | None = None  # None: the app showed no pace
+    latency_ratio: float | None = None
+
+    @property
+    def pace_error(self) -> float | None:
+        """Relative error of the pace the app found; negative when it found less."""
+        if self.pace_said is None or self.pace_found is None or self.pace_said <= 0:
+            return None
+        return (self.pace_found - self.pace_said) / self.pace_said
+
+    @property
+    def pause_error(self) -> int | None:
+        """Pauses found minus pauses left on purpose."""
+        if self.pauses_said is None or self.pauses_found is None:
+            return None
+        return self.pauses_found - self.pauses_said
+
+
+def word_error_rate(
+    reference: Sequence[str], hypothesis: Sequence[str]
+) -> float | None:
+    """Word edits (replace, add, drop) needed to turn the hypothesis into the reference,
+    divided by the words of the reference. Can be above 1 when much is added. None when
+    the reference has no words."""
+    if not reference:
+        return None
+    previous = list(range(len(hypothesis) + 1))
+    for i, ref in enumerate(reference, start=1):
+        row = [i]
+        for j, hyp in enumerate(hypothesis, start=1):
+            row.append(
+                min(
+                    previous[j] + 1,  # a word of the reference is missing
+                    row[j - 1] + 1,  # a word was added
+                    previous[j - 1] + (ref != hyp),  # a word was replaced
+                )
+            )
+        previous = row
+    return previous[-1] / len(reference)
+
+
+def _latency_ratio(obs: VoiceObservation) -> float | None:
+    if obs.latency_s is None or not obs.audio_seconds or obs.audio_seconds <= 0:
+        return None
+    return obs.latency_s / obs.audio_seconds
+
+
+def score_voice(case: VoiceCase, obs: VoiceObservation) -> VoiceScore:
+    """Set what the app did with a recording beside what the person heard."""
+    expected = case.expected
+    ratio = _latency_ratio(obs)
+
+    def score(ok: bool | None, problem: str = "", **more: Any) -> VoiceScore:
+        return VoiceScore(
+            case_id=case.id,
+            tags=tuple(case.tags),
+            split=case.split,
+            outcome=obs.outcome,
+            expect_no_speech=expected.no_speech,
+            ok=ok,
+            problem=problem,
+            latency_ratio=ratio,
+            **more,
+        )
+
+    if obs.outcome == ERROR:
+        return score(None, f"the call failed ({obs.error or 'unknown error'})")
+
+    if expected.no_speech:
+        if obs.outcome == TEXT:
+            return score(
+                False,
+                "wrongly accepted: an answer came back for a recording with no speech",
+            )
+        return score(True)
+
+    if obs.outcome == NO_SPEECH:
+        return score(
+            False, "wrongly refused: a recording with speech was called silent"
+        )
+
+    delivery = obs.delivery or DeliveryMetrics()
+    has_times = delivery.words > 0
+    said = expected.fillers_said
+    matched = sum(min(n, delivery.fillers.get(name, 0)) for name, n in said.items())
+    return score(
+        has_times,
+        "" if has_times else "no word times came back, so no pace or fillers",
+        wer=word_error_rate(script_words(case.input.script), script_words(obs.text)),
+        has_word_times=has_times,
+        fillers_said=sum(said.values()),
+        fillers_found=delivery.filler_count,
+        fillers_matched=matched,
+        pauses_said=expected.long_pauses,
+        pauses_found=delivery.long_pauses if expected.long_pauses is not None else None,
+        pace_said=case.pace_wpm,
+        pace_found=delivery.pace_wpm if case.pace_wpm is not None else None,
+    )
+
+
+@dataclass(frozen=True)
+class VoiceSummary:
+    cases: int
+    errors: int  # calls that failed; they are left out of everything below
+    ok: int
+    ok_rate: float | None
+    speech_cases: int  # recordings with speech that were judged
+    wrongly_refused: int
+    refusal_cases: int  # recordings with no speech that were judged
+    refusal_correct: int
+    wrongly_accepted: int
+    no_word_times: int
+    wer_mean: float | None
+    wer_max: float | None
+    filler_recall: float | None
+    filler_precision: float | None
+    pause_cases: int
+    pause_error_mean: float | None  # the mean of the size of the error
+    pace_cases: int
+    pace_error_mean: float | None  # the mean of the size of the relative error
+    latency_ratio_median: float | None
+
+    def as_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+def _ratio(part: int, whole: int) -> float | None:
+    return part / whole if whole else None
+
+
+def summarise_voice(scores: Sequence[VoiceScore]) -> VoiceSummary:
+    judged = [s for s in scores if s.outcome != ERROR]
+    speech = [s for s in judged if not s.expect_no_speech]
+    silent = [s for s in judged if s.expect_no_speech]
+    texts = [s for s in speech if s.outcome == TEXT]
+    wers = [s.wer for s in texts if s.wer is not None]
+    said = sum(s.fillers_said for s in texts)
+    found = sum(s.fillers_found for s in texts)
+    matched = sum(s.fillers_matched for s in texts)
+    pauses = [s.pause_error for s in texts if s.pause_error is not None]
+    paces = [s.pace_error for s in texts if s.pace_error is not None]
+    latencies = [s.latency_ratio for s in judged if s.latency_ratio is not None]
+    ok = sum(1 for s in judged if s.ok)
+    return VoiceSummary(
+        cases=len(scores),
+        errors=len(scores) - len(judged),
+        ok=ok,
+        ok_rate=_ratio(ok, len(judged)),
+        speech_cases=len(speech),
+        wrongly_refused=sum(1 for s in speech if s.outcome == NO_SPEECH),
+        refusal_cases=len(silent),
+        refusal_correct=sum(1 for s in silent if s.outcome == NO_SPEECH),
+        wrongly_accepted=sum(1 for s in silent if s.outcome == TEXT),
+        no_word_times=sum(1 for s in texts if s.has_word_times is False),
+        wer_mean=_mean(wers),
+        wer_max=max(wers) if wers else None,
+        filler_recall=_ratio(matched, said),
+        filler_precision=_ratio(matched, found),
+        pause_cases=len(pauses),
+        pause_error_mean=_mean([abs(p) for p in pauses]),
+        pace_cases=len(paces),
+        pace_error_mean=_mean([abs(p) for p in paces]),
+        latency_ratio_median=statistics.median(latencies) if latencies else None,
+    )
+
+
 # ── reports: all, each split, each tag ───────────────────────
 
 
@@ -326,6 +567,10 @@ def report_retrieval(
 
 def report_roadmap(scores: Sequence[RoadmapScore]) -> dict[str, RoadmapSummary]:
     return {k: summarise_roadmap(v) for k, v in _groups(scores).items()}
+
+
+def report_voice(scores: Sequence[VoiceScore]) -> dict[str, VoiceSummary]:
+    return {k: summarise_voice(v) for k, v in _groups(scores).items()}
 
 
 # ── comparing two runs ───────────────────────────────────────
@@ -351,7 +596,21 @@ def deltas(
     metric that is missing on either side, or is None, is skipped. Counts (cases, passed)
     are skipped too: only rates and means say whether quality moved.
     """
-    skip = {"cases", "scored", "empty_cases", "empty_correct", "passed"}
+    skip = {
+        "cases",
+        "scored",
+        "empty_cases",
+        "empty_correct",
+        "passed",
+        # voice counts: how many cases a figure is over, not how good it is
+        "errors",
+        "ok",
+        "speech_cases",
+        "refusal_cases",
+        "refusal_correct",
+        "pause_cases",
+        "pace_cases",
+    }
     out: list[Delta] = []
     for group in sorted(set(before) & set(after)):
         for metric in sorted(set(before[group]) & set(after[group])):

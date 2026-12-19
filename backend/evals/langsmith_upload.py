@@ -10,7 +10,7 @@ How a case maps to a LangSmith example:
     case.split   -> example split (dev or test)
     case.id, area, tags, source, added, notes, pair_with -> example metadata
 
-One dataset per area and version, for example `ai-talent-hub-retrieval-v1`. A published
+One dataset per area and version, for example `air-mipp-retrieval-v1`. A published
 version is never edited, so a `v2` file becomes a new dataset and `v1` stays as it was.
 
 Examples are matched by case id (stored in the metadata as `case_id`), so running this
@@ -21,13 +21,16 @@ that has no case in the file is only reported.
 Run from backend/:
 
     python -m evals.langsmith_upload --dry-run          # show what would be sent, no network
-    python -m evals.langsmith_upload                    # both areas, latest versions
+    python -m evals.langsmith_upload                    # every area, latest versions
     python -m evals.langsmith_upload --area retrieval --version 1 --verbose
 
 It reads `LANGSMITH_API_KEY` from the environment or from backend/.env. Without it the
 command prints a note and exits 0, so it is safe in any script. The cases are synthetic
 and hold no secrets, but they do leave this machine, so leave the key unset if you do not
 want that.
+
+Voice cases send the script text and the numbers only. The recordings (a person's voice)
+are never uploaded: the case holds just the audio file's name.
 """
 
 import argparse
@@ -41,7 +44,7 @@ from typing import Any
 
 from evals.cases import DATASETS, Case, DatasetError, dataset_path, load_dataset
 
-DATASET_PREFIX = "ai-talent-hub"
+DATASET_PREFIX = "air-mipp"
 KEY_NAME = "LANGSMITH_API_KEY"
 _VERSION_IN_NAME = re.compile(r"\.v(\d+)\.jsonl$")
 
@@ -307,7 +310,7 @@ def main(
                 name,
                 examples,
                 description=(
-                    f"AI Talent Hub golden set ({area}). Copy of "
+                    f"AIR-MIPP golden set ({area}). Copy of "
                     f"backend/evals/datasets/.../{path.name}. The file in the "
                     "repository is the source of truth; do not edit here."
                 ),

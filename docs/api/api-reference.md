@@ -1,6 +1,6 @@
 # API Reference
 
-Reference for the AI Talent Hub backend (FastAPI). It lists every HTTP endpoint,
+Reference for the AIR-MIPP backend (FastAPI). It lists every HTTP endpoint,
 who may call it, what it accepts and what it returns.
 
 > **Keep this file current.** Any change that adds, removes or alters an endpoint
@@ -32,7 +32,7 @@ Last reviewed: 2026-11-27 (Phase 8, task 5)
 
 | Item | Value |
 |---|---|
-| App | AI Talent Hub, version `1.0.0` |
+| App | AI Recruitment and Multi-Agent Interview Preparation Platform, version `1.0.0` |
 | Local base URL | `http://localhost:8000` |
 | Interactive docs (Swagger) | `/api/docs` |
 | ReDoc | `/api/redoc` |
@@ -62,7 +62,7 @@ error messages and limits.
 - **Rate limit:** 100 requests per 60 seconds per client IP, counted in memory per
   process. Over the limit returns `429 {"detail": "Rate limit exceeded"}`.
 - **Request logging:** method, path, status and duration are written to the
-  `ai_talent_hub` logger. Request bodies are not logged.
+  `air_mipp` logger. Request bodies are not logged.
 
 ---
 
@@ -168,7 +168,7 @@ API answers `404`, so one user cannot tell whether another user's id exists. An 
 Public. Returns a pointer to the docs.
 
 ```json
-{ "message": "AI Talent Hub API", "docs": "/api/docs" }
+{ "message": "AI Recruitment and Multi-Agent Interview Preparation Platform", "docs": "/api/docs" }
 ```
 
 ### `GET /health`

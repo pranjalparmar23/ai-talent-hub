@@ -12,7 +12,7 @@ from app.database.postgres import Base, get_db
 # Use a separate test database so tests never touch dev data
 TEST_DATABASE_URL = os.getenv(
     "TEST_DATABASE_URL",
-    "postgresql+asyncpg://postgres:root@localhost:5432/talent_hub_test",
+    "postgresql+asyncpg://postgres:root@localhost:5432/air_mipp_test",
 )
 
 test_engine = create_async_engine(TEST_DATABASE_URL, echo=False, pool_pre_ping=True)
@@ -93,7 +93,7 @@ def sample_resume_data():
         "experience_years": 3,
         "projects": [
             {
-                "name": "AI Talent Hub",
+                "name": "AIR-MIPP",
                 "description": "Full-stack AI recruitment platform",
             }
         ],

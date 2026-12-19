@@ -1,6 +1,6 @@
 ---
 name: content-source-vetting
-description: Vet an external content source, dataset or MCP server before AI Talent Hub ingests or enables it — check licence and terms of service, maintenance, auth, data sent, rate limits, tool safety and content quality, then record a verdict. Use when someone proposes adding a data source, website, API, dataset or MCP server, or asks whether one is safe or allowed to use.
+description: Vet an external content source, dataset or MCP server before AIR-MIPP ingests or enables it — check licence and terms of service, maintenance, auth, data sent, rate limits, tool safety and content quality, then record a verdict. Use when someone proposes adding a data source, website, API, dataset or MCP server, or asks whether one is safe or allowed to use.
 ---
 
 # Vetting a content source or MCP server

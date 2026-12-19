@@ -12,7 +12,11 @@ from typing import Any
 from evals import cases as cases_module
 from evals.cases import RetrievalCase, RoadmapCase
 
-FOLDERS = {"retrieval": ("knowledge", "retrieval"), "roadmap": ("roadmap", "links")}
+FOLDERS = {
+    "retrieval": ("knowledge", "retrieval"),
+    "roadmap": ("roadmap", "links"),
+    "voice": ("voice", "answers"),
+}
 
 
 def retrieval_dict(
@@ -64,6 +68,32 @@ def roadmap_dict(
         "notes": "A normal plan for one technical skill.",
         "source": source,
         "added": "2026-11-23",
+    }
+    if pair_with:
+        case["pair_with"] = pair_with
+    return case
+
+
+def voice_dict(
+    case_id: str = "vce-001",
+    *,
+    script: str = "I rolled back the deploy and then checked the logs again for errors.",
+    expected: dict[str, Any] | None = None,
+    tags: tuple[str, ...] = ("technical", "clear"),
+    split: str = "dev",
+    source: str = "hand-written",
+    pair_with: str | None = None,
+) -> dict[str, Any]:
+    case = {
+        "id": case_id,
+        "area": "voice",
+        "tags": list(tags),
+        "split": split,
+        "input": {"audio": f"{case_id}.m4a", "script": script},
+        "expected": expected if expected is not None else {},
+        "notes": "A normal answer read at a steady pace.",
+        "source": source,
+        "added": "2026-12-18",
     }
     if pair_with:
         case["pair_with"] = pair_with

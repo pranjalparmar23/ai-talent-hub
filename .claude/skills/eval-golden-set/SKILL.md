@@ -1,6 +1,6 @@
 ---
 name: eval-golden-set
-description: Build and maintain a golden evaluation set for AI Talent Hub — small, hand-checked, versioned cases with expected outcomes, used to catch regressions when prompts, models or retrieval change. Use when creating eval data for an agent or RAG, adding cases after a bug, setting baselines, or preparing datasets for LangSmith evals.
+description: Build and maintain a golden evaluation set for AIR-MIPP — small, hand-checked, versioned cases with expected outcomes, used to catch regressions when prompts, models or retrieval change. Use when creating eval data for an agent or RAG, adding cases after a bug, setting baselines, or preparing datasets for LangSmith evals.
 ---
 
 # Building a golden set

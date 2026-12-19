@@ -1,6 +1,6 @@
 # Tracing conventions (LangSmith)
 
-How AI Talent Hub uses LangSmith: which projects exist, how runs are named and tagged, what is allowed to appear in a trace, and how we stay inside the free plan.
+How AIR-MIPP uses LangSmith: which projects exist, how runs are named and tagged, what is allowed to appear in a trace, and how we stay inside the free plan.
 
 **Tracker:** Phase 6, task 15 (needed from Phase 7). **Related:** `docs/architecture/mcp.md`, `.claude/skills/eval-golden-set/SKILL.md`.
 **Status:** policy now. The helper in `backend/app/observability/tracing.py` exists but is **not wired into any agent until Phase 7**.
@@ -31,17 +31,18 @@ Every number above can change. Confirm the plan numbers on LangSmith's **Usage a
 
 ## Environments and projects
 
-`APP_ENV` already exists (`development`, `production`). LangSmith now groups traces by **agent** and **environment**. We have one agent, `AI Talent Hub` (ID `talent-hub`). Each environment traces into its own project, named `<agent ID>-<environment>` and set with `LANGCHAIN_PROJECT` in that environment's `.env`. Confirmed on 2026-11-09 for development: `LANGCHAIN_PROJECT=talent-hub-development` appears under the Development environment with the pinned `langsmith 0.1.143`. The staging and production names follow LangSmith's naming rule but have not been tested. LangSmith has no CI environment, so `staging` is the reserved name for CI and eval runs.
+`APP_ENV` already exists (`development`, `production`). LangSmith now groups traces by **agent** and **environment**. We have one agent, `AIR-MIPP` (ID `air-mipp`). Each environment traces into its own project, named `<agent ID>-<environment>` and set with `LANGCHAIN_PROJECT` in that environment's `.env`. Confirmed on 2026-11-09 for development: `LANGCHAIN_PROJECT=air-mipp-development` appears under the Development environment with the pinned `langsmith 0.1.143`. The staging and production names follow LangSmith's naming rule but have not been tested. LangSmith has no CI environment, so `staging` is the reserved name for CI and eval runs.
 
 | Environment | Project | Tracing | Content in traces | Data allowed |
 |---|---|---|---|---|
-| development (`APP_ENV=development`) | `talent-hub-development` | On, sample rate 1.0 | Inputs and outputs visible, anonymizer on | Synthetic data or your own; never another person's resume or transcript |
-| CI | `talent-hub-staging` (reserved) | **Off** (`LANGCHAIN_TRACING_V2=false`, already set in `ci.yml`) | n/a | Synthetic only |
-| Eval runs (Phase 10) | `talent-hub-staging` | On, on demand only | Visible | Golden-set data only (synthetic) |
-| production (`APP_ENV=production`) | `talent-hub-production` | On, sample rate starts at 0.1 | **Hidden** (inputs and outputs) | Real users |
+| development (`APP_ENV=development`) | `air-mipp-development` | On, sample rate 1.0 | Inputs and outputs visible, anonymizer on | Synthetic data or your own; never another person's resume or transcript |
+| CI | `air-mipp-staging` (reserved) | **Off** (`LANGCHAIN_TRACING_V2=false`, already set in `ci.yml`) | n/a | Synthetic only |
+| Eval runs (Phase 10) | `air-mipp-staging` | On, on demand only | Visible | Golden-set data only (synthetic) |
+| production (`APP_ENV=production`) | `air-mipp-production` | On, sample rate starts at 0.1 | **Hidden** (inputs and outputs) | Real users |
 
 Notes:
-- Older names (`talent-ai` in `.env.example`, `ai-talent-hub` in the README) are replaced by the `talent-hub-<environment>` scheme (`development`, `staging`, `production`).
+- Older names (`talent-ai` in `.env.example`, `ai-talent-hub` in the README, and `talent-hub-<environment>` until the project was renamed on 2026-12-19) are replaced by the `air-mipp-<environment>` scheme (`development`, `staging`, `production`).
+- A LangSmith agent keeps the ID it was created with (the ID cannot be changed). If an agent with the old ID `talent-hub` exists in LangSmith, create a new agent named `AIR-MIPP` with ID `air-mipp`; the old traces stay under the old project, and the old agent can be deleted once the new one shows traces.
 - The monthly cap is for the account, not per project, so dev, eval and prod share the same 5,000 traces.
 - **Production traces carry shape, not content:** which agent ran, which model, how long, how many tokens, whether it failed, tags and hashed ids. That is what monitoring needs, and it means a trace can never leak a resume. Turning content on in production for debugging requires a deliberate, time-boxed decision recorded in the pull request.
 
@@ -114,11 +115,11 @@ Verified 2026-11-09: with `@traceable(client=build_client())`, an email in the i
 ## Manual setup (you do this in LangSmith)
 
 - [ ] Create or open your LangSmith account (Developer plan, one seat).
-- [ ] Create one agent: name `AI Talent Hub`, ID `talent-hub` (the ID cannot be changed). Development is confirmed working. Check the Production environment view when production tracing is first turned on.
+- [ ] Create one agent: name `AIR-MIPP`, ID `air-mipp` (the ID cannot be changed). Development is confirmed working. Check the Production environment view when production tracing is first turned on.
 - [ ] Create an API key. **Regenerate any key that has been pasted into a chat or committed.** Keep keys in each environment's `.env` only.
 - [ ] Set `LANGCHAIN_PROJECT` per environment as in the table above.
 - [ ] Under Settings > Usage and Billing, set the monthly trace usage limit below 5,000. **Do not add a payment method.**
-- [ ] Run one dev request, confirm a trace appears in `talent-hub-development`, and read the Usage page to see how it was counted.
+- [ ] Run one dev request, confirm a trace appears in `air-mipp-development`, and read the Usage page to see how it was counted.
 - [ ] Update tracker row 19 with the confirmed limits.
 
 ## Open decisions

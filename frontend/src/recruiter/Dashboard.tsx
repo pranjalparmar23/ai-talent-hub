@@ -65,7 +65,7 @@ export default function RecruiterDashboard() {
       <nav className="border-b border-white/[0.06] px-8 py-4 flex items-center justify-between">
         <div className="flex items-center gap-2 text-sm">
           <span className="text-[#7CFFC4]">◆</span>
-          <span className="font-medium tracking-tight">Talent Hub</span>
+          <span className="font-medium tracking-tight">AIR-MIPP</span>
           <span className="ml-2 text-[10px] tracking-[0.2em] uppercase text-[#8996AD]">
             Recruiter
           </span>

@@ -14,6 +14,12 @@ Where the files live (one JSON object per line):
 
 A published version is never edited. A change becomes `v2` with a line in the README.
 
+Voice cases (area `voice`, ids like `vce-001`) describe one recording of an invented script:
+the file name, the words that were meant to be read, and what a person heard when it was
+made (hesitation sounds, long pauses, how long the speech lasted, or that nothing was
+said). The audio itself is never in the dataset: it stays in a git-ignored folder, because
+it is large and it is a voice. A voice dataset is added to `DATASETS` together with its file.
+
 Every case has the same outer shape:
 
     {"id": "ret-001", "area": "retrieval", "tags": ["technical", "clear"],
@@ -59,6 +65,15 @@ from app.ingest.schema import (
     LEVELS,
     ROLE_FAMILIES,
 )
+from app.services.delivery_metrics import (
+    FILLER_NAMES,
+    MAX_PLAUSIBLE_WPM,
+    PHRASE_FILLERS,
+    SOUND_FILLERS,
+    WORD_FILLERS,
+    _sound_filler,
+)
+from app.services.speech_service import EXTENSIONS
 
 DATASETS_DIR = Path(__file__).parent / "datasets"
 
@@ -66,10 +81,11 @@ DATASETS_DIR = Path(__file__).parent / "datasets"
 DATASETS: dict[str, tuple[str, str]] = {
     "retrieval": ("knowledge", "retrieval"),
     "roadmap": ("roadmap", "links"),
+    "voice": ("voice", "answers"),
 }
 
 # A case id is "<prefix>-<number>", and the prefix says which area it belongs to.
-ID_PREFIX = {"retrieval": "ret", "roadmap": "rdm"}
+ID_PREFIX = {"retrieval": "ret", "roadmap": "rdm", "voice": "vce"}
 ID_PATTERN = re.compile(r"^[a-z]{3}-\d{3}$")
 
 SPLITS = ("dev", "test")  # tune on dev; look at test only to confirm a change
@@ -95,6 +111,16 @@ ALLOWED_TAGS = (
     "ranking",
     "coverage",
     "fallback",
+    # voice recordings
+    "quiet-voice",  # spoken softly or from a distance
+    "fast",  # well above the usual pace
+    "slow",  # well below the usual pace
+    "fillers",  # um, uh, you know and the like, said on purpose
+    "long-pauses",  # silent gaps of two seconds or more, left on purpose
+    "noisy-room",  # steady background noise
+    "short-answer",  # a few words, or under five seconds
+    "silence",  # nothing was said: the app must refuse it
+    "jargon",  # product names, acronyms, numbers
 )
 
 # The learning plan never links to more than this many pages (RoadmapAgent keeps 12).
@@ -260,6 +286,112 @@ class RoadmapExpected(_Strict):
         return self
 
 
+# ── voice ────────────────────────────────────────────────────
+
+# The extensions the speech service can send (m4a, mp3, wav, webm, ogg, flac).
+AUDIO_EXTENSIONS = frozenset(EXTENSIONS.values())
+_AUDIO_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*\.(?P<extension>[a-z0-9]+)$")
+MAX_SPEECH_SECONDS = 300.0  # the longest answer is two minutes; this is a loose ceiling
+MAX_LONG_PAUSES = 20
+
+_STRAIGHT = {0x2018: "'", 0x2019: "'", 0x201C: '"', 0x201D: '"'}
+_DASHES = str.maketrans({"\u2014": " ", "\u2013": " ", "\u2026": " "})
+
+
+def script_words(text: str) -> list[str]:
+    """The words of a script or of a transcript, for counting and for comparing them.
+
+    Lower case, curly quotes made straight, punctuation cut from both ends of each word,
+    dashes and ellipses read as spaces. Hesitation sounds (um, uh, er, ah, hmm, in the
+    spellings Whisper uses) are left out, so that a transcript is not marked wrong for
+    leaving out an "um" that was never part of the script. Filler words that are real
+    words ("basically", "you know") stay.
+    """
+    words: list[str] = []
+    for raw in text.lower().translate(_STRAIGHT).translate(_DASHES).split():
+        word = raw
+        while word and not word[0].isalnum():
+            word = word[1:]
+        while word and not word[-1].isalnum():
+            word = word[:-1]
+        if word and _sound_filler(word) is None:
+            words.append(word)
+    return words
+
+
+class VoiceInput(_Strict):
+    """One recording.
+
+    audio   the file name, with no folder. The file lives in `data/eval/audio/`, which is
+            kept out of git.
+    script  the words that were meant to be read, with no hesitation sounds in it. Empty
+            for a recording with nothing in it (`expected.no_speech`).
+    """
+
+    audio: str
+    script: str
+
+    @field_validator("audio")
+    @classmethod
+    def _audio(cls, v: str) -> str:
+        match = _AUDIO_NAME.match(v)
+        if not match:
+            raise ValueError(
+                "audio is a file name with no folder, like 'vce-001.m4a' "
+                "(letters, digits, dash and underscore)"
+            )
+        if match["extension"] not in AUDIO_EXTENSIONS:
+            raise ValueError(
+                f"audio must end in one of {sorted(AUDIO_EXTENSIONS)} (lower case)"
+            )
+        return v
+
+    @field_validator("script")
+    @classmethod
+    def _script(cls, v: str) -> str:
+        return v.strip()
+
+
+class VoiceExpected(_Strict):
+    """What a person heard when the recording was made. This is the truth about the
+    recording, not a pass mark: no limit is written here, because the limits come from
+    what the system actually does (see the dataset's README).
+
+    no_speech        nothing was said (silence, or room noise). The app must refuse it.
+    fillers_said     the fillers that were really said, by name and count: hesitation
+                     sounds (um, uh, er, ah, hmm) and the words and phrases of
+                     `delivery_metrics` ("basically", "literally", "you know", "i mean").
+                     Hesitation sounds are not in the script. Leave a name out for zero.
+    long_pauses      how many silent gaps of two seconds or more were left on purpose.
+                     None: not counted, and not scored.
+    speech_seconds   from the start of the first word to the end of the last one, to the
+                     nearest second, measured in an audio editor. None: pace is not scored.
+    """
+
+    no_speech: bool = False
+    fillers_said: dict[str, int] = Field(default_factory=dict)
+    long_pauses: int | None = Field(default=None, ge=0, le=MAX_LONG_PAUSES)
+    speech_seconds: float | None = Field(default=None, gt=0, le=MAX_SPEECH_SECONDS)
+
+    @field_validator("fillers_said")
+    @classmethod
+    def _fillers(cls, v: dict[str, int]) -> dict[str, int]:
+        tidy: dict[str, int] = {}
+        for name, count in v.items():
+            key = name.strip().lower()
+            if key not in FILLER_NAMES:
+                raise ValueError(
+                    f"fillers_said has an unknown filler '{name}'. Known: "
+                    f"{', '.join(sorted(FILLER_NAMES))}"
+                )
+            if key in tidy:
+                raise ValueError(f"fillers_said names '{key}' twice")
+            if count < 1:
+                raise ValueError(f"fillers_said has a count of {count} for '{key}'")
+            tidy[key] = count
+        return tidy
+
+
 # ── one case ─────────────────────────────────────────────────
 
 
@@ -339,7 +471,74 @@ class RoadmapCase(_CaseBase):
     expected: RoadmapExpected
 
 
-Case = Annotated[Union[RetrievalCase, RoadmapCase], Field(discriminator="area")]
+class VoiceCase(_CaseBase):
+    area: Literal["voice"]
+    input: VoiceInput
+    expected: VoiceExpected
+
+    @property
+    def spoken_words(self) -> int:
+        """Everything that was said: the words of the script and the hesitation sounds."""
+        sounds = sum(
+            count
+            for name, count in self.expected.fillers_said.items()
+            if name in SOUND_FILLERS
+        )
+        return len(script_words(self.input.script)) + sounds
+
+    @property
+    def pace_wpm(self) -> float | None:
+        """The pace the speaker really had, or None when the speech time is not given."""
+        seconds = self.expected.speech_seconds
+        return None if seconds is None else self.spoken_words * 60 / seconds
+
+    @model_validator(mode="after")
+    def _consistent(self):
+        words = script_words(self.input.script)
+        expected = self.expected
+        silent = "silence" in self.tags
+        if expected.no_speech:
+            if words:
+                raise ValueError("a recording with no speech has an empty script")
+            if (
+                expected.fillers_said
+                or expected.long_pauses is not None
+                or expected.speech_seconds is not None
+            ):
+                raise ValueError(
+                    "a recording with no speech has no fillers, pauses or speech time"
+                )
+            if not silent:
+                raise ValueError("a recording with no speech needs the 'silence' tag")
+            return self
+        if silent:
+            raise ValueError("the 'silence' tag goes with expected.no_speech")
+        if not words:
+            raise ValueError("the script has no words (or set expected.no_speech)")
+
+        # A word or phrase filler is read from the script, so it cannot be said more
+        # often than it is written there.
+        text = f" {' '.join(words)} "
+        for name, count in expected.fillers_said.items():
+            if name in WORD_FILLERS + PHRASE_FILLERS and count > text.count(
+                f" {name} "
+            ):
+                raise ValueError(
+                    f"fillers_said says '{name}' {count} times, "
+                    "but the script has it fewer times"
+                )
+        pace = self.pace_wpm
+        if pace is not None and pace > MAX_PLAUSIBLE_WPM:
+            raise ValueError(
+                f"{self.spoken_words} words in {expected.speech_seconds} s is "
+                f"{pace:.0f} words a minute: speech_seconds is wrong"
+            )
+        return self
+
+
+Case = Annotated[
+    Union[RetrievalCase, RoadmapCase, VoiceCase], Field(discriminator="area")
+]
 _CASE_ADAPTER: TypeAdapter[Case] = TypeAdapter(Case)
 
 

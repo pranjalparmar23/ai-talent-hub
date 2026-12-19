@@ -1,9 +1,9 @@
 ---
-name: talent-hub-conventions
-description: Conventions for the AI Talent Hub repo — backend layering (routes, services, agents, graphs, prompts), LLM and JSON-parsing rules, MCP gateway use, test and lint workflow, frontend layout and commit style. Use when writing, changing, testing or reviewing code in this repository.
+name: air-mipp-conventions
+description: Conventions for the AIR-MIPP repo — backend layering (routes, services, agents, graphs, prompts), LLM and JSON-parsing rules, MCP gateway use, test and lint workflow, frontend layout and commit style. Use when writing, changing, testing or reviewing code in this repository.
 ---
 
-# AI Talent Hub conventions
+# AIR-MIPP conventions
 
 Follow what the code already does. When this file and the code disagree, the code wins; say so and propose updating this file.
 
@@ -20,7 +20,7 @@ Keep each layer thin and in its own place:
 | Routes | `api/*_routes.py` | Thin: validate input, call a service or graph, return a typed response. No DB queries or LLM calls in handlers. |
 | Services | `services/*_service.py` | Business logic, DB access (`AsyncSessionLocal`), `HTTPException` for client errors. |
 | Agents | `agents/{candidate,recruiter,shared}/` | One class per job. Own an LLM chain. Never raise on LLM failure (see below). |
-| Graphs | `graphs/` | LangGraph orchestration. State is the `TalentHubState` TypedDict in `graph_state.py`. |
+| Graphs | `graphs/` | LangGraph orchestration. State is the `AirMippState` TypedDict in `graph_state.py`. |
 | Prompts | `llm/prompts/*_prompts.py` | One module per agent. Constants, not inline strings. |
 | Schemas | `database/schemas.py` | Pydantic v2 request and response models. |
 | DB models | `database/models.py` | SQLAlchemy models. UUID primary keys, `created_at` with `server_default=func.now()`. |

@@ -1,6 +1,6 @@
 ---
 name: interview-rubric-authoring
-description: Write or revise a scoring rubric for mock interviews in AI Talent Hub — dimensions, anchored 0–10 levels, fairness rules and the JSON output contract — for technical and non-technical roles. Use when adding an interview type, changing evaluation dimensions, or editing evaluation_prompts.py.
+description: Write or revise a scoring rubric for mock interviews in AIR-MIPP — dimensions, anchored 0–10 levels, fairness rules and the JSON output contract — for technical and non-technical roles. Use when adding an interview type, changing evaluation dimensions, or editing evaluation_prompts.py.
 ---
 
 # Authoring an interview rubric

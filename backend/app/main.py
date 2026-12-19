@@ -31,7 +31,7 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(
-    title="AI Recruitment and Multi - Agent Interview Preparation Platform",
+    title="AI Recruitment and Multi-Agent Interview Preparation Platform",
     description="AI-powered recruitment and career development platform",
     version="1.0.0",
     docs_url="/api/docs",
@@ -75,6 +75,6 @@ async def health_check():
 async def root():
     """Root endpoint — redirects to docs."""
     return {
-        "message": "AI Recruitment and Multi - Agent Interview Preparation Platform",
+        "message": "AI Recruitment and Multi-Agent Interview Preparation Platform",
         "docs": "/api/docs",
     }
